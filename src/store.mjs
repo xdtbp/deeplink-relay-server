@@ -695,11 +695,14 @@ export class Store {
   }
 
   deleteUpstream(id) {
+    // 必须先确认存在：#write 本身不返回值，调用方靠布尔判断是否 404
+    if (!this.#stmt('SELECT 1 FROM upstreams WHERE id = ?').get(id)) return false
     this.#write(() => {
       this.#stmt('DELETE FROM upstreams WHERE id = ?').run(id)
       const left = this.#stmt('SELECT id FROM upstreams ORDER BY created_at LIMIT 1').get()
       if (left) this.#stmt('UPDATE upstreams SET is_default = 1 WHERE id = ?').run(left.id)
     })
+    return true
   }
 
   decryptUpstreamKey(row) {

@@ -778,7 +778,8 @@ const upstreamRoutes = async (req, res, url, ctx, auth) => {
       return
     }
     store.audit(auth.user.id, 'upstream.update', id, JSON.stringify(patch).slice(0, 80), clientIp(req))
-    json(req, res, 200, { ok: true })
+    // 兼容旧客户端：PATCH 的响应要带回更新后的上游视图
+    json(req, res, 200, { ok: true, upstream: upstreamView(store.getUpstream(id)) })
     return
   }
 
