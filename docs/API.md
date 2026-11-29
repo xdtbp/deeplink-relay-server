@@ -1,0 +1,1193 @@
+# 中继服务器 API v1（统一接口标准）
+
+> 适用范围：Web 客户端（`D:/zh/ds_web`）、Android 客户端（`2026-11-17-12-51-13`，内含同一套 Web 前端）以及后续任何第三方客户端。
+>
+> 原则：**旧字段只增不改**。v1 客户端已经在用的路径、字段、状态码全部保留；新能力只追加。
+>
+> 快速查接口请先看 **[API-INDEX.md](./API-INDEX.md)**（86 个接口的用途速查表），本文档是逐项详细说明。
+
+## 1. 通用约定
+
+| 项 | 约定 |
+| --- | --- |
+| Base URL | `https://<host>:8443`（HTTP 亦可，公网强烈建议 TLS） |
+| 业务接口 | `/api/v1/*` |
+| WebUI | `/`、`/web/*`（Cookie 会话） |
+| 编码 | JSON UTF-8；`Content-Type: application/json` |
+| 时间 | 毫秒时间戳（number） |
+| ID | 不透明字符串，客户端不要解析 |
+| 分页 | `limit` + 游标/偏移；响应带 `hasMore` 或 `cursor` |
+| 版本 | 路径版本 `/api/v1`；`GET /api/v1/relay/info` 返回能力声明 |
+
+### 1.1 认证
+
+同一个账号体系，三条入口：
+
+| 入口 | 用法 | 说明 |
+| --- | --- | --- |
+| 推荐 | `x-relay-token: shr_...` | 客户端首选；`Authorization` 留给上游 Key |
+| 兼容 | `Authorization: Bearer shr_...` | 仅当值不是 `sk-` 开头时当作中继令牌 |
+| WebUI | Cookie `dshr` | `HttpOnly; SameSite=Strict; Secure(HTTPS)` |
+
+WebUI 的写操作（POST/PUT/PATCH/DELETE）会校验 `Origin` 必须同源，防 CSRF；客户端用令牌不受影响。
+
+Android 客户端是 WebView，Origin 固定为 `https://appassets.androidplatform.net`。服务端默认放行这个来源（`RELAY_ALLOW_WEBVIEW_ORIGIN=1`），但仍然要求 `x-relay-token`；没有 Android 客户端时可设为 `0` 收紧。
+
+### 1.2 请求头
+
+| 头 | 作用 |
+| --- | --- |
+| `x-relay-token` | 中继令牌 |
+| `x-relay-device` | 设备名，仅用于日志/审计，可省略 |
+| `x-relay-upstream` | 选择上游配置（id 或 name）；缺省用默认上游 |
+| `x-relay-dsh` | 选择 DSH 账号（id 或 `default`），由中继注入账号令牌 |
+| `x-relay-session-id` | 对话会话 id（8–64 位）。**也可用 `?session_id=` 查询参数代替**，后者不触发浏览器预检，是 WebView 首选 |
+| `x-relay-stream-id` | SSE 断点续推的流 id（8–64 位）；带 `Last-Event-ID` 重连时不再打上游 |
+| `Last-Event-ID` | 续推游标，来自 SSE 帧的 `id:` 字段 |
+| `x-file-name` / `x-file-mime` | 上传附件原件时的名称与 MIME，中继会嗅探后覆盖声明值 |
+| `x-request-id` | 可选；合法时原样回显，否则服务端生成 |
+| `Accept: text/event-stream` | 流式对话；中继按 SSE 透传并关闭缓冲 |
+
+### 1.2.1 CORS 预检白名单（重要）
+
+浏览器/WebView 跨域请求带自定义头时会先发 `OPTIONS`。服务端 `Access-Control-Allow-Headers` 完整列表：
+
+```
+authorization, content-type, accept, anthropic-beta, x-api-key, x-dsh-auth-token,
+x-relay-token, x-relay-device, x-relay-upstream, x-relay-dsh,
+x-relay-session-id, x-relay-stream-id, last-event-id, x-file-name, x-file-mime,
+x-request-id, idempotency-key
+```
+
+**不在表里的头会让请求在预检阶段就被浏览器拦掉**——表现是客户端 `Failed to fetch`，服务端日志完全看不到请求。
+历史故障：`x-relay-session-id` 曾不在白名单，导致"同步正常、聊天全废"；客户端 v0.8.32 改走 `?session_id=` 规避，
+服务端随后也把这个头补进了白名单，两种写法现在都能用。
+
+`Access-Control-Allow-Credentials` 只对配置里显式列出的来源开启；Android WebView 来源只放行令牌请求。
+预检缓存 `Access-Control-Max-Age: 86400`，改白名单后如仍异常请清一次缓存。
+
+### 1.3 错误结构
+
+```json
+{
+  "error": "用户名或密码错误",
+  "code": "invalid_credentials",
+  "details": null
+}
+```
+
+`error` 是给人看的字符串（旧客户端直接展示），`code` 给程序判断。
+
+| HTTP | code | 含义 |
+| --- | --- | --- |
+| 400 | `invalid_request` / `invalid_json` / `invalid_upstream` | 参数问题 |
+| 401 | `unauthorized` / `invalid_credentials` | 未登录 / 账号密码错误 |
+| 403 | `forbidden` / `csrf_blocked` / `path_not_allowed` / `origin_blocked` | 权限 / 来源 / 路径被拒 |
+| 404 | `not_found` | 资源不存在 |
+| 409 | `conflict` | 同步版本冲突，响应带 `current` |
+| 413 | `payload_too_large` | 请求体/单会话超限 |
+| 429 | `rate_limited` | 触发限速，响应带 `Retry-After` |
+| 502 | `upstream_error` / `dsh_error` | 上游或平台失败 |
+
+---
+
+## 2. 公开接口
+
+### `GET /healthz`
+
+```json
+{ "ok": true, "version": "2.0.0", "uptime": 123 }
+```
+
+### `GET /readyz`
+
+检查数据库完整性；正常 `200 {ok:true}`，异常 `503`。
+
+### `GET /api/v1/relay/info`
+
+客户端连接测试 / 能力发现，无需认证。
+
+```json
+{
+  "name": "中继服务器",
+  "version": "2.0.0",
+  "authRequired": true,
+  "serverTime": 1795677088922,
+  "capabilities": {
+    "proxy": true, "sync": true, "dsh": true,
+    "upstreams": true, "backups": true, "webui": true, "streaming": true,
+    "streamResume": true, "files": true,
+    "chatMirror": true,
+    "enabled": { "chat": true, "speech": true, "files": true, "search": true, "tools": true, "sync": true }
+  },
+  "limits": {
+    "batch": 200,
+    "changesPage": 500,
+    "maxSyncBody": 33554432,
+    "maxProxyBody": 268435456
+  }
+}
+```
+
+### `GET /api/v1/relay/diagnose`（需认证）
+
+一次性回答「为什么客户端用不了接口」。返回检查项、凭据现状、能力开关和推荐端点。
+
+```json
+{
+  "ok": false,
+  "checks": [
+    { "ok": true,  "code": "credential_ok", "message": "1 个带 Key 的上游、1 个可用 DSH 账号", "hint": "" },
+    { "ok": false, "code": "capability_speech", "message": "语音服务（ASR / TTS）已被服务端禁用", "hint": "到「设置 → 能力开关」开启后客户端才能用" }
+  ],
+  "upstreams": [{ "name": "deepseek", "hasKey": true, "isDefault": true, "enabled": true }],
+  "dsh": [{ "name": "皓", "status": "ok", "isDefault": true }],
+  "enabledCapabilities": ["chat", "files", "search", "tools", "sync"],
+  "recentFailureRate": 0.02,
+  "endpoints": {
+    "proxy": "/api/v1/proxy/{path}",
+    "proxyDirect": "也支持直接请求 /v1/... 或 /anthropic/... （自动补前缀）",
+    "sync": "/api/v1/sync/{state|changes|batch}",
+    "authHeader": "x-relay-token: shr_... 或 Authorization: Bearer shr_..."
+  },
+  "listen": { "host": "0.0.0.0", "port": 8443 },
+  "hint": "0.0.0.0 只是监听全部网卡，客户端请填手机能访问到的 127.0.0.1 或局域网 IP"
+}
+```
+
+常见 `code`：`no_upstream`（没有任何上游/DSH）、`no_credential`（上游没 Key 且无 DSH）、
+`capability_<key>`（某类接口被禁用）、`high_failure_rate`（最近 100 次失败超三成）。
+
+### `GET /api/v1/system/update`（需认证）
+
+检查是否有新版本。默认走 6 小时缓存；`?force=1` 强制刷新（仅管理员）。只读元数据，不下载、不替换文件。
+
+```json
+{
+  "ok": true,
+  "current": "2.7.0",
+  "latest": "2.7.1",
+  "hasUpdate": true,
+  "releaseName": "v2.7.1",
+  "releaseUrl": "https://github.com/xdtbp/DaFeiYu-relay-server/releases/tag/v2.7.1",
+  "publishedAt": 1796000000000,
+  "notes": "## 修复\n- ...",
+  "repo": "xdtbp/DaFeiYu-relay-server",
+  "source": "github",
+  "tokenConfigured": false,
+  "checkedAt": 1796000000000,
+  "cached": false
+}
+```
+
+检查失败时仍返回 200，但 `ok: false` 并给出 `error` / `hint`（例如私有仓库 404、限流 403、超时）：
+
+```json
+{
+  "ok": false,
+  "current": "2.7.0",
+  "error": "找不到发布页（HTTP 404）",
+  "hint": "仓库可能仍是私有的；私有仓库需要配置 RELAY_UPDATE_TOKEN（只读令牌）。",
+  "checkedAt": 1796000000000
+}
+```
+
+`hasUpdate` 只有在远端版本**严格高于**本地时才为 `true`；同版本、降级、预发布低于正式版都不会提示。
+
+---
+
+## 3. 认证与令牌
+
+### `POST /api/v1/auth/login`
+
+```json
+{ "username": "admin", "password": "******", "device": "android" }
+```
+
+`200`：
+
+```json
+{
+  "token": "shr_...",
+  "expiresAt": 1803453089069,
+  "user": { "id": "u_...", "username": "admin", "isAdmin": true }
+}
+```
+
+失败：`401 invalid_credentials`；同一 IP 连续失败 10 次、或同一用户名连续失败 5 次后，10 分钟内返回 `429`。
+
+### `GET /api/v1/auth/me`
+
+```json
+{
+  "user": { "id": "u_...", "username": "admin", "isAdmin": true },
+  "token": { "id": "t_...", "prefix": "shr_abcd1234", "device": "android", "expiresAt": 1803453089069, "via": "header" }
+}
+```
+
+### `POST /api/v1/auth/logout`
+
+吊销当前令牌；`200 {ok:true}`。
+
+### `GET /api/v1/auth/tokens`
+
+```json
+{ "tokens": [ { "id": "t_...", "prefix": "shr_...", "device": "android", "created_at": 0, "expires_at": 0, "last_seen": 0, "revoked_at": 0 } ] }
+```
+
+### `DELETE /api/v1/auth/tokens/:id`
+
+默认吊销（保留记录，列表里显示「已吊销」）：
+
+```json
+{ "ok": true, "purged": false }
+```
+
+`?purge=1` 彻底删除（只能删已吊销/已过期的记录）。
+
+> **WebUI 会话令牌不可吊销**：登录 WebUI 产生的令牌 `device=webui`，删除时返回 `400 webui_token_protected`。它是管理员自己的登录凭证，删掉会把自己锁在门外；需要强制下线请修改密码（会吊销该账号全部令牌）。
+
+带 `?purge=1` 时从数据库彻底删除，只允许已吊销或已过期的令牌：
+
+```json
+{ "ok": true, "purged": true }
+```
+
+对仍在使用的令牌直接 `purge=1` 返回 `400 not_purgeable`。
+
+### `POST /api/v1/auth/tokens/purge`
+
+一键删除自己所有已吊销 / 已过期的令牌：
+
+```json
+{ "ok": true, "count": 3 }
+```
+
+---
+
+## 3.5 令牌管理
+
+令牌可选三件事：**名称**、**有效期**、**能力白名单**。管理接口在 `/web/tokens`（Cookie 会话 + 管理员）。
+
+### `POST /web/tokens`
+
+```json
+{
+  "name": "我的手机",
+  "capabilities": ["chat", "files"],
+  "days": 30
+}
+```
+
+有效期三选一：
+
+| 写法 | 含义 |
+| --- | --- |
+| `"days": 30` | 相对天数（默认 90） |
+| `"expiresAt": 1795850000000` | 绝对毫秒时间戳 |
+| `"neverExpires": true` | 永不过期（`expiresAt` 存 0） |
+
+`capabilities` 为空数组 = 不限制，跟随账号的能力开关；非空时与账号开关**取交集**，
+不在白名单里的接口返回 `403 capability_disabled`，消息会指明是哪类能力。
+
+响应里的 `token` 只出现一次：
+
+```json
+{ "ok": true, "token": "shr_...", "id": "t_...", "name": "我的手机", "expiresAt": 1795850000000, "capabilities": ["chat"] }
+```
+
+### `PATCH /web/tokens/:id`
+
+临时禁用 / 恢复，**不删除令牌**，客户端凭据保持不变：
+
+```json
+{ "disabled": true }
+```
+
+被禁用的令牌访问任何接口都返回 `403 token_disabled`（不是 401，便于客户端区分"封禁"和"失效"）。
+
+### `DELETE /web/tokens/:id`
+
+吊销（`revoked_at` 置位）。加 `?purge=1` 从列表彻底删除，仅允许已吊销或已过期的令牌。
+
+### 列表字段
+
+`GET /api/v1/auth/tokens` 返回 `{ id, prefix, name, capabilities, createdAt, expiresAt, lastSeen, revokedAt, disabledAt, neverExpires }`。
+`expiresAt=0` 表示永不过期。
+
+---
+
+## 4. 多端会话同步
+
+服务端把会话 payload 当作**不透明 JSON**，不解析聊天内容。每个会话独立 `rev`，写入必须带 `baseRev`。
+
+### `GET /api/v1/sync/state`
+
+```json
+{
+  "sessions": 12,
+  "bytes": 3456789,
+  "deleted": 2,
+  "cursor": 88,
+  "serverTime": 1795677088922,
+  "version": "2.0.0",
+  "limits": { "batch": 200, "changesPage": 500 }
+}
+```
+
+### `GET /api/v1/sync/changes?since=<seq>&limit=<n>`
+
+```json
+{
+  "cursor": 88,
+  "hasMore": false,
+  "changes": [
+    { "seq": 87, "id": "s_1", "rev": 3, "updatedAt": 1795677088000, "deleted": false }
+  ]
+}
+```
+
+- `since` 是上次拿到的 `cursor`，从 `since+1` 开始。
+- 单页最多 `changesPage` 条；未取完时 `cursor` 停在最后一条的 `seq`，下一次从那里继续，不会跳过。
+- 服务端会自动记录当前令牌的进度，用于安全清理过期流水。
+
+### `POST /api/v1/sync/ack`
+
+```json
+{ "cursor": 88 }
+```
+
+客户端显式确认进度。可省略（`changes` 会隐式记录），多设备长期离线时建议显式调用。
+
+### `GET /api/v1/sync/sessions?limit=200&offset=0`
+
+只返回元数据，不含 payload：
+
+```json
+{
+  "sessions": [
+    { "id": "s_1", "rev": 3, "updatedAt": 1795677088000, "deleted": false, "size": 12345 }
+  ]
+}
+```
+
+### `GET /api/v1/sync/sessions/:id`
+
+```json
+{
+  "id": "s_1",
+  "rev": 3,
+  "updatedAt": 1795677088000,
+  "deleted": false,
+  "payload": { "id": "s_1", "title": "会话标题", "messages": [] }
+}
+```
+
+不存在返回 `404`。
+
+### `PUT /api/v1/sync/sessions/:id`
+
+```json
+{
+  "baseRev": 2,
+  "updatedAt": 1795677088000,
+  "deleted": false,
+  "payload": { "id": "s_1", "title": "新标题" }
+}
+```
+
+成功 `200`：
+
+```json
+{ "id": "s_1", "rev": 3, "updatedAt": 1795677088000 }
+```
+
+版本冲突 `409`：
+
+```json
+{
+  "error": "conflict",
+  "code": "conflict",
+  "current": { "id": "s_1", "rev": 3, "updatedAt": 1795677088000, "deleted": false, "payload": {} }
+}
+```
+
+客户端裁决规则（已在 `relaySync.ts` 实现）：比较 `updatedAt`，新者胜；相等时保留本地并另存冲突副本。
+
+### `DELETE /api/v1/sync/sessions/:id`
+
+```json
+{ "baseRev": 3 }
+```
+
+写 tombstone（`deleted:true`），返回 `{id, rev}`；冲突同样 `409 + current`，保证「删除不会因旧设备复活」。
+
+### `POST /api/v1/sync/batch`
+
+```json
+{
+  "items": [
+    { "id": "s_1", "baseRev": 2, "updatedAt": 0, "deleted": false, "payload": {} }
+  ]
+}
+```
+
+单批最多 200 条，整批一个事务。响应：
+
+```json
+{
+  "cursor": 90,
+  "results": [
+    { "id": "s_1", "ok": true, "rev": 3, "updatedAt": 0 },
+    { "id": "s_2", "ok": false, "error": "conflict", "current": { "id": "s_2", "rev": 4, "updatedAt": 0, "payload": {} } }
+  ]
+}
+```
+
+---
+
+### `GET /api/v1/sync/index`（索引同步）
+
+只返回侧边栏需要的摘要，**不含消息正文**，一次给全不分页。客户端拿到列表后按需 `GET /api/v1/sync/sessions/:id` 拉正文。
+
+```json
+{
+  "total": 1471,
+  "cursor": 9921,
+  "serverTime": 1795850000000,
+  "sessions": [
+    { "id": "chat_7f3a", "title": "帮我写个快排", "rev": 3, "updatedAt": 1795840000000, "deleted": false, "size": 12840 }
+  ]
+}
+```
+
+`updatedAt` 是**内容时间**（会话最后一条消息的时间），不是服务端写入时间——
+否则导入的历史会话会全部显示成「今天」。1471 条约 200KB。
+
+### `GET /api/v1/search`（服务端搜索）
+
+标题 + 正文搜索。`payload` 可能是 gzip，服务端解压后匹配。
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `q` | 必填 | 查询词，最长 100 字符 |
+| `scope` | `all` | `title` 只搜标题；`all` 标题+正文 |
+| `limit` | 30 | 命中上限，最大 100 |
+
+```json
+{
+  "query": "发票",
+  "total": 3,
+  "scanned": 800,
+  "truncated": false,
+  "ms": 12,
+  "hits": [
+    { "id": "chat_demo_1003", "title": "帮我看看发票", "updatedAt": 1795840000000, "matchIn": "title", "snippet": "第 3 个问题：帮我看看发票" }
+  ]
+}
+```
+
+默认扫最近 800 条（按 `updated_at` 倒序），`scope=all` 时扫全部。`truncated=true` 说明还有更老的没扫到。
+
+---
+
+## 4.1 同步分页
+
+`changesPage` 默认 **2000**（`RELAY_CHANGES_PAGE` 可调），此前是 500。
+1471 条会话一次就能拉完，不再需要客户端来回翻页；客户端仍按 `hasMore` 循环，只是往返次数降到 1。
+
+---
+
+## 5. API 全量转发
+
+### `ALL /api/v1/proxy/*`
+
+把 `/api/v1/proxy` 后面的路径原样拼到上游 Base URL：
+
+```
+POST /api/v1/proxy/anthropic/v1/messages  ->  {upstream}/anthropic/v1/messages
+GET  /api/v1/proxy/models                 ->  {upstream}/models
+POST /api/v1/proxy/v1/tools/asr           ->  {upstream}/v1/tools/asr
+```
+
+**直连兼容**：客户端如果把中继地址直接当 API 根，请求 `/v1/chat/completions`、
+`/anthropic/v1/messages`、`/models` 也能命中，服务端会自动补上 `/api/v1/proxy` 前缀。
+判定前缀：`/v1/`、`/v2/`、`/anthropic/`、`/openai/`、`/chat/`、`/user/`、`/models`、`/beta/`。
+鉴权与限速规则完全一致（仍需 `x-relay-token`）。这样客户端少配一层路径也不会 404。
+
+默认放行前缀（可用 `RELAY_PROXY_PREFIXES` 调整）：
+
+```
+/anthropic/  /chat/  /user/  /models  /v1/  /beta/
+```
+
+未命中返回 `403 path_not_allowed`，避免变成任意转发器。
+
+**鉴权优先级（从高到低）：**
+
+1. `x-relay-dsh: <账号id|default>`：中继解密该账号的 DSH 令牌，注入 `x-dsh-auth-token`，并清掉客户端的 `Authorization` / `x-api-key`；
+2. 上游配置自带 Key：注入 `Authorization: Bearer <key>` + `x-api-key`；
+3. 全局 `RELAY_UPSTREAM_KEY`；
+4. 客户端自带 `Authorization` / `x-api-key` / `x-dsh-auth-token`：原样透传；
+5. 以上都没有，且上游是 DeepSeek 时：自动使用该用户**默认 DSH 账号**（`RELAY_AUTO_DSH_DEFAULT=0` 可关闭）。
+
+> 如果客户端用 `Authorization: Bearer shr_...` 做中继鉴权，中继会把该头剥掉，绝不会把中继令牌透传给上游。
+
+**流式**：响应 `Content-Type: text/event-stream` 时逐块透传，带 `X-Accel-Buffering: no`，不会被压缩或缓冲。未启用续推时，客户端断开会同步断开上游（避免白烧 token）。
+
+**限制**：上传最大 `RELAY_MAX_PROXY_BODY`（默认 256MB）；小于 `RELAY_RETRY_BODY_MAX`（默认 2MB）的请求体会缓冲，使熔断重试可重放，大文件保持流式；单用户默认 120 次/分钟。
+
+### SSE 断点续推（可选增强）
+
+对话请求带 `x-relay-stream-id`（8–64 位 `[A-Za-z0-9_-]`）即启用可续推模式：
+
+- 服务端在流首部发 `relay_meta`，每个内容帧带 `id: <递增数字>`，流结束发 `relay_end`；
+- 生产者独立于浏览器连接运行，浏览器断开不影响上游继续生成；
+- 重连：用**同一个** `x-relay-stream-id` 并带 `Last-Event-ID: <最后收到的 id>` 重新 POST。服务端不碰上游，直接从帧缓冲接回 `id > cursor` 的帧；
+- 流不存在或已过期返回 `410 stream_expired`。
+
+```http
+POST /api/v1/proxy/anthropic/v1/messages
+x-relay-token: shr_...
+x-relay-stream-id: 7f3a9c2e4b1d8a6f
+Content-Type: application/json
+
+{ "model": "deepseek-chat", "messages": [...], "stream": true }
+
+-- 断线后 --
+POST /api/v1/proxy/anthropic/v1/messages
+x-relay-token: shr_...
+x-relay-stream-id: 7f3a9c2e4b1d8a6f
+Last-Event-ID: 17
+```
+
+缓冲为进程内内存，TTL 默认 30 分钟（`RELAY_STREAM_TTL_MS`），服务重启后进行中的流不可续推。不传 `x-relay-stream-id` 的客户端行为与之前完全一致。
+
+### 上游熔断与重试
+
+每个上游独立熔断器：滑动窗口内可重试失败达阈值（`RELAY_BREAKER_THRESHOLD`，默认 5）即开路，持续 `RELAY_BREAKER_COOLDOWN_MS`（默认 30s）后半开放行单探针。开路期间请求返回 `503 upstream_unavailable`。
+
+重试只覆盖**尚未拿到上游响应头**的阶段，且仅对可重放请求体生效；指数退避 + 抖动，最多 `RELAY_RETRY_MAX_ATTEMPTS` 次。上游 4xx 不计入熔断，避免一个坏请求打开整个上游。
+
+---
+
+## 6. 上游配置（配置 API）
+
+> 管理员可写，普通用户只读。
+
+### `GET /api/v1/upstreams`
+
+```json
+{
+  "upstreams": [
+    { "id": "up_...", "name": "官方", "kind": "deepseek", "baseUrl": "https://api.deepseek.com", "enabled": true, "isDefault": true, "hasKey": true }
+  ],
+  "env": { "baseUrl": "https://api.deepseek.com", "hasKey": false }
+}
+```
+
+### `POST /api/v1/upstreams`（管理员）
+
+```json
+{ "name": "自建网关", "baseUrl": "https://gateway.example.com", "apiKey": "sk-...", "isDefault": false }
+```
+
+- 名称唯一，1-40 位文字/数字/点/横线/空格；
+- `baseUrl` 只允许 `http(s)`，不能带账号密码；
+- 默认拒绝内网 / 元数据地址（SSRF），确需内网时设置 `RELAY_ALLOW_PRIVATE_UPSTREAM=1`；
+- `apiKey` 使用 AES-256-GCM 加密落库，永不回传。
+
+返回 `201 {upstream}`。
+
+### `PATCH /api/v1/upstreams/:id`（管理员）
+
+字段均可选：`name`、`baseUrl`、`kind`、`apiKey`（传空字符串表示清除）、`enabled`、`isDefault`。
+
+### `DELETE /api/v1/upstreams/:id`（管理员）
+
+删除后若还有其它上游，自动把最早的一个设为默认。
+
+### `POST /api/v1/upstreams/:id/test`
+
+```json
+{ "apiKey": "可选，不传则用已保存的或全局 Key" }
+```
+
+```json
+{ "ok": false, "status": 401, "ms": 320, "hint": "{\"error\":...}", "hasKey": true }
+```
+
+只请求 `GET {baseUrl}/models`，8 秒超时，不产生生成费用。
+
+---
+
+## 7. DSH 账号托管（配置 DSH 账号）
+
+目标：账号只在服务端授权一次，客户端不再各自保存 DSH 令牌。
+
+### `GET /api/v1/dsh/accounts`
+
+```json
+{
+  "accounts": [
+    {
+      "id": "dsh_...",
+      "name": "张三",
+      "status": "ok",
+      "isDefault": true,
+      "profile": {
+        "name": "张三",
+        "avatar": "https://...",
+        "email": "a***@example.com",
+        "balance": [{ "currency": "CNY", "balance": "12.34" }],
+        "bonus": [],
+        "checkedAt": 1795677088000
+      },
+      "hasToken": true,
+      "createdAt": 0,
+      "updatedAt": 0,
+      "lastUsed": 0
+    }
+  ]
+}
+```
+
+令牌本身永不出现在任何响应里。
+
+### `POST /api/v1/dsh/accounts`
+
+导入已有令牌（例如从已登录的旧设备复制）：
+
+```json
+{ "name": "备用账号", "token": "..." }
+```
+
+会先用 `/users/current` 校验，成功才落库；返回 `201 {account}`。
+
+### `PATCH /api/v1/dsh/accounts/:id`
+
+```json
+{ "name": "新备注", "isDefault": true }
+```
+
+### `DELETE /api/v1/dsh/accounts/:id`
+
+删除账号及其加密令牌，`200 {ok:true}`。
+
+### `POST /api/v1/dsh/accounts/:id/refresh`
+
+重新拉头像/昵称/余额；令牌失效时把 `status` 置为 `error`，转发会被拒绝并提示重新授权。
+
+### `POST /api/v1/dsh/login`
+
+发起浏览器 PKCE 授权：
+
+```json
+{ "deviceId": "web-abc" }
+```
+
+```json
+{
+  "loginId": "lg_...",
+  "authorizeUrl": "https://platform.deepseek.com/...",
+  "redirectUri": "http://127.0.0.1:8443/oauth/callback",
+  "expiresIn": 600
+}
+```
+
+### `GET /api/v1/dsh/login/:loginId`
+
+轮询结果：
+
+```json
+{ "status": "pending" }
+```
+
+或
+
+```json
+{ "status": "ok", "account": { "id": "dsh_...", "name": "张三", "status": "ok" } }
+```
+
+或
+
+```json
+{ "status": "error", "message": "登录会话已过期，请重新发起授权" }
+```
+
+### `POST /api/v1/dsh/login/:loginId/complete`
+
+回调页打不开时的兜底：把浏览器地址栏整条 URL 里的 `code` / `state` 提交上来。
+
+```json
+{ "code": "...", "state": "..." }
+```
+
+### `POST /api/v1/dsh/login/:loginId/cancel`
+
+取消本次授权会话。
+
+### `GET /oauth/callback?code=&state=`
+
+平台回跳地址，也兼容 `/api/v1/dsh/callback`。成功/失败都会渲染一个自动关闭的页面，并通过 `postMessage` 通知 opener；同时轮询接口也能拿到结果。
+
+> **回调限制**：平台通常只接受回环地址。中继跑在本机时默认 `http://127.0.0.1:<port>/oauth/callback` 可直接用；公网部署请设置 `RELAY_DSH_REDIRECT_URI`（或 `RELAY_PUBLIC_ORIGIN`）并确认平台放行；否则使用「粘贴回调地址」。
+
+### 在转发中使用账号
+
+```http
+POST /api/v1/proxy/anthropic/v1/messages
+x-relay-token: shr_...
+x-relay-dsh: dsh_xxx
+Content-Type: application/json
+```
+
+---
+
+## 7.5 文件原件归档
+
+> 这是可选增强，与现有 `POST /api/v1/proxy/anthropic/v1/files` 上传链路并存，互不覆盖。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/v1/files/originals` | 请求体即文件字节；头 `x-file-name` / `x-file-mime`；返回 `{file:{id,sha256,size,mime,name,is_image}}` |
+| `GET` | `/api/v1/files/originals` | 当前用户的文件列表 |
+| `GET` | `/api/v1/files/originals/:id/url?type=inline\|download` | 签发 30 分钟 HMAC 票据，返回 `{url}` |
+| `DELETE` | `/api/v1/files/originals/:id` | 软删除元数据 |
+| `GET` | `/api/v1/files/content?file_id=&p=&t=&ty=` | **只验票据，不验令牌**，供 `<img>` / 下载使用 |
+
+- 原件按 sha256 内容寻址存于 `<dataDir>/files/blobs/<前2位>/<sha>`，先写 `tmp` 再原子 rename；同内容自动去重。
+- MIME 由文件头嗅探，伪装成 `image/svg+xml` 会降级为 `application/octet-stream`；响应带 `nosniff` 与 `CSP: sandbox`。
+- 票据绑定 `userId + fileId + 类型 + 过期时间`，篡改或过期返回 `403 file_token_invalid`；跨用户与不存在统一 404。
+- `RELAY_FILES_ENABLED=0` 可整体关闭；`RELAY_FILES_MAX_BYTES`（默认 64MB）、`RELAY_FILES_TOKEN_TTL_MS`（默认 30 分钟）可调。
+- 元数据与会话引用存 SQLite（`app_files` / `app_file_refs`），备份 `relay.db` 时一并包含；**blob 目录需要单独备份**（与 `data/` 一起打包即可）。
+
+---
+
+## 7.6 用量统计
+
+### `GET /api/v1/usage/series?range=1h|24h|3d|7d|14d|30d`
+
+按服务分桶的用量时序，供 WebUI 概览的条形图与面积图使用。只统计成功调用（2xx/3xx）。
+
+```json
+{
+  "range": "24h",
+  "since": 1795623212856,
+  "now": 1795709612856,
+  "bucketMs": 3600000,
+  "buckets": [{ "at": 1795623212856, "label": "00:13" }],
+  "services": [
+    {
+      "service": "deepseek-flash",
+      "models": ["deepseek-flash"],
+      "unitKind": "token",
+      "requests": [0, 2, 1],
+      "tokens": [0, 128, 64],
+      "units": [0, 0, 0],
+      "totalRequests": 3,
+      "totalTokens": 192,
+      "totalUnits": 0
+    }
+  ],
+  "totals": { "requests": 5, "tokens": 192, "services": 3 }
+}
+```
+
+服务归类规则（`src/usage.mjs`）：
+
+| service | 判定 | 第二指标 |
+| --- | --- | --- |
+| `deepseek-flash` / `deepseek-v4-pro` | 对话模型名归一化 | `tokens`（输入+输出） |
+| `asr` | `/v1/tools/asr` | `units` = 音频秒数 |
+| `tts` | `/v1/tools/tts` | `units` = 文本字数 |
+| `files-api-ocr` | 路径含 `/files` | `units` = 页数 |
+| `server-tool-search` / `-fetch` / `-image-search` | `/v1/tools/*` 对应路径 | 仅请求数 |
+
+分桶：1h→3 分钟×20；24h→1 小时×24；3d→3 小时×24；7d/14d→对应间隔×24；30d→1 天×30。
+没有调用的服务不会出现在 `services` 里，前端因此自动隐藏对应卡片。
+
+---
+
+## 7.7 会话归档与回收站（WebUI）
+
+### 自动抄写（免手动同步）
+
+对话请求带上会话 id（8–64 位 `[A-Za-z0-9_-]`）后，服务端会把**请求里的消息 + 本次助手回复**自动写成一条会话，客户端不需要再手动 `PUT /sessions/:id`。
+
+**两种传法都支持，服务端优先读头、头为空再读 query**：
+
+```http
+POST /api/v1/proxy/anthropic/v1/messages?session_id=chat_7f3a9c2e4b1d
+x-relay-token: shr_...
+x-relay-session-id: chat_7f3a9c2e4b1d      # 可选，与 query 二选一
+x-relay-session-title: 帮我写个快排      # 可选，缺省取首条用户消息
+```
+
+WebView 客户端推荐 **query 写法**：自定义请求头会触发 CORS 预检，历史上 `x-relay-session-id` 不在白名单时导致请求根本发不出去（见 1.2.1）。现在头已补进白名单，两种写法都可用。
+
+- 只在对话类接口生效；ASR/TTS/文件/工具类不会触发。
+- 写入是服务端权威路径，不校验 `baseRev`，并广播 `changes` 让各设备下次同步拉取。
+- 客户端仍然可以继续用手动同步，两条路互不冲突：谁后写谁生效。
+
+#### 附件归档 id：`?files=`
+
+请求体里的图片/文件只有 base64 或 URL，**抄写时无法反推归档 id**，WebUI 就会显示"该附件暂无归档 id"。
+客户端把每条 user 消息的归档 id 按顺序放进 query 即可回填：
+
+```http
+POST /api/v1/proxy/anthropic/v1/messages?session_id=chat_7f3a9c2e4b1d&files=%7B%220%22%3A%5B%22file_abc%22%5D%7D
+```
+
+```jsonc
+// files 解码后：消息下标 → 该消息的 storageId 列表（顺序与 content 里的图片/文件顺序一致）
+{ "0": ["file_abc"], "4": ["file_def", "file_ghi"] }
+```
+
+- 只用于抄写，**不会转发给上游**；字段名与顺序不匹配时按位对齐，多余项忽略，缺失项留空。
+- 走 query 而非自定义头：不触发 CORS 预检。
+
+### 回收站
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/web/chats?trash=0\|1&limit=100` | 会话列表（含 `deletedAt`、`retentionDays`） |
+| `GET` | `/web/chats/:id` | 会话详情（含完整 payload） |
+| `DELETE` | `/web/chats/:id` | 软删除进回收站（保留 payload 可恢复） |
+| `DELETE` | `/web/chats/:id?purge=1` | 彻底删除，不可恢复 |
+| `POST` | `/web/chats/:id/restore` | 从回收站恢复 |
+| `DELETE` | `/web/chats/trash` | 清空回收站 |
+
+软删除会写一条 `deleted=1` 的变更，其他设备下次同步时本地也删除；恢复会写 `deleted=0` 让它重新出现。
+超过保留期（`GET/POST /web/retention`，可选 1/7/14/30 天）的回收站内容由维护任务自动清理。
+
+### `POST /web/chats/clear`（危险操作，管理员）
+
+清空本账号**全部会话**（含回收站）、同步流水与附件归档记录，并清理不再被引用的 blob 文件。不可恢复。
+
+```bash
+curl -X POST https://relay/web/chats/clear -b cookie.txt \
+  -H 'content-type: application/json' \
+  -d '{"confirm":"CLEAR ALL"}'
+# → {"ok":true,"sessions":1471,"files":643,"changes":1471,"blobs":643}
+```
+
+`confirm` 必须精确等于 `CLEAR ALL`，否则返回 `400 confirm_required`。WebUI 里还要求两次 `confirm()` 才能触发。
+内容寻址的 blob 是全库共享的，只有**没有任何用户引用**时才会真正删除。操作写入审计日志。
+
+### 设备与同步
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/web/devices` | 按设备名聚合的令牌与最近活跃时间 |
+| `DELETE` | `/web/devices/:device` | 撤销该设备所有令牌 |
+| `POST` | `/web/sync/full` | 触发全量同步（为每条存活会话补一条 changes） |
+
+### 能力开关
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/web/capabilities` | 当前开关与中文标签 |
+| `POST` | `/web/capabilities` | `{"capabilities":{"speech":false}}`，立即生效 |
+
+关闭后，对应请求在打上游之前直接返回 `403 capability_disabled`，并带可读原因。
+`GET /api/v1/relay/info` 的 `capabilities.enabled` 会同步暴露给客户端，供其置灰按钮并提示。
+
+### `GET /web/settings` / `POST /web/settings`（设置页）
+
+`get` 返回可配置项及当前值，另附只读的 `runtime` 启动参数。
+`post` 批量写入，返回规范化后的值；**非法值被静默忽略并保留旧值**，不会写脏数据。
+
+```json
+{
+  "settings": [
+    { "key": "relayName", "label": "中继名称", "type": "text", "value": "中继服务器" },
+    { "key": "trashRetentionDays", "label": "回收站保留期", "type": "select", "options": [1,7,14,30], "value": 7 },
+    { "key": "callsRetentionDays", "label": "调用记录保留期", "type": "number", "min": 3, "max": 365, "value": 90 },
+    { "key": "syncRetentionDays", "label": "同步流水保留期", "type": "number", "min": 7, "max": 730, "value": 180 }
+  ],
+  "runtime": { "version": "2.6.2", "host": "0.0.0.0", "port": 8443, "backup": {} }
+}
+```
+
+> 图片导入已改为**默认开启且不可关闭**，设置里不再有 `importImages` 开关。
+
+```bash
+curl -X POST https://relay/web/settings -b cookie.txt -H 'content-type: application/json' \
+  -d '{"settings":{"callsRetentionDays":30}}'
+```
+
+保留期由维护任务现读现用，**下一个维护周期（≤10 分钟）生效，不用重启**。
+兼容旧版写法 `POST {"name":"xxx"}`（等价于写 `relayName`）。
+
+---
+
+## 7.8 导入聊天记录（管理员）
+
+### `POST /web/import`
+
+请求体直接是客户端导出的 `deepseek_data-*.zip`（`content-type: application/octet-stream`，上限 512MB，可用 `RELAY_IMPORT_MAX` 调整）。
+Cookie 会话 + 同源校验，与其它 `/web/*` 写接口一致。上传是流式的，不会把整个包读进内存。
+
+```bash
+curl -X POST https://relay/web/import -b cookie.txt \
+  -H 'content-type: application/octet-stream' \
+  --data-binary @deepseek_data-2026-11-20.zip
+# → 202 {"ok":true,"jobId":"imp_...","total":1471,"bytes":235414616}
+```
+
+服务端只索引 ZIP 中央目录（毫秒级），随后在后台逐条解压入库。用下面的接口轮询进度：
+
+**导入语义是「替换」**：服务端会先清空该账号的全部会话、回收站与附件归档，再导入归档内容。
+这样不会出现"同名会话被跳过"，也不会新旧混杂。加 `?mode=merge` 可退回合并模式（按 `updated_at` 做 LWW，旧副本计入 `skipped`）。
+进度接口会返回 `cleared`（清空条数）、`tombstones`（墓碑数）与 `replace`。
+
+**清空时的两条同步规则（踩过坑，别改）**：
+
+1. **只为「不在归档里」的 id 写墓碑**（`changes.deleted=1`）。如果同一个 id 既发墓碑又发新增，
+   客户端会先记进 `removed`、同一批里又因为「本地还在」而不拉新内容，最后 apply 时把本地删掉——**会话直接消失**。
+2. **同 id 的时间抬到「原 updatedAt + 1ms」**。客户端用 `updatedAt` 做 LWW，
+   归档是 11/24、本地是 11/28 时它会判定"本地更新"而拒绝采纳导入内容；
+   抬 1ms 既保证覆盖，又不会把历史时间改成当前时刻。
+
+墓碑的 `seq` 一定大于客户端游标（AUTOINCREMENT 不回退），所以下次同步能收到删除信号。
+
+### `GET /web/import/:jobId`
+
+```json
+{
+  "ok": false,
+  "stage": "importing",
+  "done": 837,
+  "total": 1471,
+  "imported": 837,
+  "skipped": 0,
+  "failed": 0,
+  "images": 361,
+  "title": "XCPC竞赛介绍",
+  "ms": 3200,
+  "errors": []
+}
+```
+
+`stage` 为 `importing` / `done` / `failed`；任务完成后保留 10 分钟。
+WebUI 的进度条把上传映射为 0–35%，解析映射为 35–100%。
+
+处理规则：
+
+| 项 | 说明 |
+| --- | --- |
+| 分支 | 按 `current_message_id` 沿 `parent_id` 回溯，只导入当前分支，废弃分支丢弃 |
+| 思考 | `THINK` → `blocks[{type:'thinking'}]`，WebUI 折叠展示 |
+| 正文 | `RESPONSE` → `blocks[{type:'text'}]`；`TEMPLATE_RESPONSE` 标记 `template:true` 单独区分 |
+| 附件 | `FILE` → 用户消息的 `files[]`（名称/大小/尺寸）；图片条目落文件归档并带 `id` |
+| 搜索 | `TOOL_SEARCH` / `TOOL_IMAGE_SEARCH` / `TOOL_OPEN` → `blocks[{type:'search'|'image_search'|'tool_open'}]` |
+| 去重 | 服务端已有 `updatedAt` 不早于归档的副本时跳过，避免旧归档覆盖客户端新数据 |
+
+支持 `manifest.json` 的 `export_format_version` 3；ZIP 只解 stored/deflate，遇到 zip64 会明确报错。
+
+---
+
+## 8. 备份管理（管理员）
+
+备份是 `VACUUM INTO` 生成的一致性快照，默认目录 `<data>/backups`，自动每 24 小时一份、保留 14 份。所有接口都要求管理员权限。
+
+### 备份包含什么
+
+| 内容 | 位置 | 说明 |
+| --- | --- | --- |
+| 数据库 | `backups/backup-<时间>.db` | 会话文本、元数据、附件索引（十几 MB） |
+| 附件原件 | `backups/blobs/<xx>/<sha256>` | 图片/文件实体，**增量镜像一份，不随份数增长** |
+
+**为什么 db 很小**：聊天正文是纯文本，压缩后占比很低；200MB 的导入包里绝大部分是图片，
+它们按 sha256 落在 `files/blobs`（内容寻址，相同文件只存一份），不进数据库。所以
+「导入 200MB、db 备份 13MB」是正常的——但**必须连同 `backups/blobs` 一起才算完整备份**。
+
+恢复时把 `.db` 放回 `data/relay.db`、`blobs/` 放回 `data/files/blobs` 即可。
+
+### `GET /api/v1/backups`
+
+```json
+{
+  "backups": [
+    { "name": "backup-2026-11-26T08-40-58-216Z.db", "size": 122880, "createdAt": 1795682458216 }
+  ],
+  "latest": { "name": "backup-...", "size": 122880, "createdAt": 1795682458216 },
+  "blobs": { "files": 640, "bytes": 191129456 },
+  "policy": {
+    "dir": "/path/data/backups",
+    "intervalHours": 24,
+    "keep": 14,
+    "auto": true
+  }
+}
+```
+
+`blobs` 是 `backups/blobs` 的附件备份统计（文件数与总体积），WebUI 备份卡片用它展示「附件备份」。
+
+### `POST /api/v1/backups`
+
+立即生成一份备份（同时增量镜像附件原件）：
+
+```json
+{
+  "ok": true,
+  "backup": { "name": "backup-...", "size": 16777216, "createdAt": 0 },
+  "pruned": [],
+  "blobs": { "total": 654, "bytes": 192000000, "copied": 0, "skipped": 654 }
+}
+```
+
+`blobs.copied` 为本次新复制的附件数（内容寻址，已存在就跳过），`total` 是附件总数。
+
+### `GET /api/v1/backups/:name/download`
+
+返回 `application/vnd.sqlite3` 附件，文件名与备份一致。
+
+### `POST /api/v1/backups/:name/verify`
+
+只读打开备份做 `PRAGMA integrity_check`：
+
+```json
+{ "ok": true, "integrity": "ok", "ms": 1 }
+```
+
+### `DELETE /api/v1/backups/:name`
+
+删除指定备份，`200 {ok:true}`。文件名只允许字母、数字、点、下划线、横线，且必须以 `.db` 结尾。
+
+### `POST /api/v1/backups/prune`
+
+按 `RELAY_BACKUP_KEEP` 只保留最新 N 份，返回被删除的文件名：
+
+```json
+{ "ok": true, "removed": ["backup-..."] }
+```
+
+> 恢复不提供在线接口。必须停止中继后执行 `node scripts/restore.mjs <备份文件名>`；脚本会先校验完整性，并把当前库另存为 `pre-restore-*.db`。
+
+---
+
+## 9. 用户管理（管理员）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/users` | 列表 |
+| POST | `/api/v1/users` | `{username,password,isAdmin}` |
+| PATCH | `/api/v1/users/:id` | `{password?,disabled?}`；改密码会吊销该用户全部令牌 |
+| DELETE | `/api/v1/users/:id` | 删除用户及其全部会话/令牌/账号 |
+
+用户名 `3-32` 位字母数字/点/下划线/横线；密码至少 8 位。不能停用或删除自己。
+
+---
+
+## 10. WebUI 会话接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/web/login` | `{username,password}`，设置 Cookie |
+| POST | `/web/logout` | 吊销当前令牌并清 Cookie |
+| GET | `/web/state` | 一次性返回用户、统计、上游、DSH 账号、令牌、用户列表 |
+| POST | `/web/tokens` | `{device}` 生成 90 天令牌（只显示一次） |
+| POST | `/web/settings` | `{name}` 修改中继显示名（管理员） |
+| POST | `/web/password` | `{password}` 修改自己的密码，吊销全部令牌 |
+| POST | `/web/backup` | 生成 `VACUUM INTO` 快照（管理员） |
+| POST | `/web/maintenance` | `{action:"optimize"\|"checkpoint"\|"integrity"\|"prune"}`（管理员） |
+| GET | `/web/audit?limit=100` | 审计日志（管理员） |
+
+`/web/state` 关键字段：
+
+```json
+{
+  "version": "2.0.0",
+  "secure": false,
+  "name": "中继服务器",
+  "publicOrigin": "",
+  "dshRedirectUri": "http://127.0.0.1:8443/oauth/callback",
+  "user": { "id": "u_...", "username": "admin", "isAdmin": true },
+  "stats": { "sessions": 12, "bytes": 3456789, "deleted": 0, "cursor": 88 },
+  "usage": { "total": 100, "today": 5, "avgMs": 820, "byPath": [], "daily": [] },
+  "tokens": [],
+  "users": [],
+  "upstreams": [],
+  "dshAccounts": [],
+  "envUpstream": { "baseUrl": "https://api.deepseek.com", "hasKey": false },
+  "backup": { "dir": "/path/data/backups", "intervalHours": 24, "keep": 14, "auto": true },
+  "httpsRedirectPort": 0,
+  "limits": { "batch": 200, "changesPage": 500, "dshAccounts": 20 }
+}
+```
+
+---
+
+## 11. 与现有客户端的兼容矩阵
+
+| 客户端调用 | 服务端 | 状态 |
+| --- | --- | --- |
+| `fetchRelayInfo()` → `GET /api/v1/relay/info` | 已实现 | ✅ 字段兼容 |
+| `loginRelay()` → `POST /api/v1/auth/login` | 已实现 | ✅ |
+| `testRelay()` → `GET /api/v1/sync/state` | 已实现 | ✅ 读 `sessions` |
+| `relayFetch()` → `x-relay-token` | 已实现 | ✅ |
+| `fetchChanges()` → `GET /api/v1/sync/changes?since=` | 已实现 | ✅ `cursor/changes` |
+| `GET /api/v1/sync/sessions/:id` | 已实现 | ✅ |
+| `PUT` + `baseRev` → `200/409` | 已实现 | ✅ `current` 结构一致 |
+| `DELETE` + `baseRev` | 已实现 | ✅ tombstone |
+| `POST /api/v1/sync/batch` | 已实现 | ✅ 单批 200 |
+| `/api/v1/proxy/*` | 已实现 | ✅ SSE/二进制/multipart |
+
+**客户端可选的增量能力（不改也能用）：**
+
+```ts
+// 1. 指定上游配置（多套 API）
+headers['x-relay-upstream'] = upstreamId
+
+// 2. 指定 DSH 账号（服务端注入令牌，客户端不再持有）
+headers['x-relay-dsh'] = dshAccountId
+
+// 3. 同步完成后显式确认进度（不调用也会在 changes 时隐式记录）
+await relayFetch(server, '/api/v1/sync/ack', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ cursor }),
+})
+```
+
+---
+
+## 12. 同步算法（会话级 LWW）
+
+1. 本地记录 `cursor` 与每个会话的 `rev`；
+2. `GET changes?since=cursor`，有变更才继续；
+3. 对每个变更：`deleted` → 本地删除；否则 `GET sessions/:id`，`updatedAt` 比本地新就替换；
+4. 推本地更新：服务端没有或本地 `updatedAt` 更新 → `PUT`，带 `baseRev`；
+5. `409`：比较 `current.updatedAt` 与本地，新者胜；相等保留本地并生成冲突副本；
+6. 本地已删、服务端还在 → `DELETE` 推墓碑；
+7. 保存新 `cursor`。
+
+极端并发下可能丢一次编辑，用冲突副本兜底；消息级合并留到后续版本。
+
+---
+
+## 13. 版本与变更
+
+- `v2.6.7`：新增**统一存储统计规则 `storage-accounting-v1`**——`GET /api/v1/storage` + WebUI「数据同步 → 存储占用」卡片；明确分层口径：聊天正文（`sessions.size` 原始 JSON 字节，**注意不是压缩后**）、附件按 `files/blobs` 物理去重字节（`app_files.size` 逻辑引用量单列，**不进合计**）、备份副本单列（`totalLive` 不含备份）。规则全文见 `docs/STORAGE-RULE.md`。
+- `v2.6.6`：**WebUI 按 Linear 设计规范重写视觉**（参照 `awesome-design-md/linear.app/DESIGN.md`）——四种表面阶梯（canvas `#010102` → surface-1 `#0f1011` → surface-2 `#18191a` + hairline `#23252a` 边框）替代阴影分层，lavender `#5e6ad2` 作唯一强调色，圆角统一 8/12px，hover 改为表面提升，聚焦环改 2px lavender 半透明；深色下彻底去掉阴影（Linear 的「无阴影」原则），弹层用 `--shadow-pop`；代码高亮分两套（浅色 Atom One Light / 深色 One Dark）。**备份界面新增「附件备份」统计**（`GET /api/v1/backups` 返回 `blobs:{files,bytes}`），不再只显示数据库那 13.9MB。
+- `v2.6.5`：**备份改为包含附件原件**——`backup()` 之外新增 `backupBlobs()`，把 `files/blobs`（内容寻址、只增不改）增量镜像到 `backups/blobs`，解决「导入 200MB 但备份只有 13MB、换机恢复丢图片」的问题；备份返回新增 `blobs` 统计（total/bytes/copied/skipped）。同时修复**导入临时包泄漏**：进程被强杀时 `finally` 不执行，225MB 的 `files/tmp/imp_*.zip` 会永久占盘（实测残留 450MB），现在启动时和每 10 分钟维护周期清理 mtime 超过 2 小时的 `imp_*.zip`。
+- `v2.6.4`：修复**附件"无归档 id"**——客户端发对话时通过 `?files={"消息下标":["归档id"]}` 带上附件引用（走 query 避免 CORS 预检），中继抄写时按位置回填 `files[].id`，WebUI 才能取到原图；WebUI 图片改为内联缩略图（点击看原图）；同时修复上传文件名未解码（`%E6%B5%8B…` 乱码）；布局优化：登录卡片垂直居中、设置页去掉重复的保留期卡片、「更多设置」自适应四列、会话空状态加图标说明、侧边栏折叠按钮重做、运行信息长路径字体与列宽调整。
+- `v2.6.3`：修复导入后**时间分组消失 + 排序错乱**——`purgeAll` 彻底清空时不再把旧库的 `updated_at` 作为 `floorUpdatedAt` 传给导入（旧时间已被上次导入污染成同一瞬间，当 floor 会把新导入时间再次抬平）；现在归档原始时间完整保留，1471 条时间跨度恢复 2025-01-26 ~ 2026-11-24，列表按新→旧正确排序。
+- `v2.6.2`：修复「请求过多请重试」——客户端 `pushLocalSessions` 改为批量 `POST /api/v1/sync/batch`（服务端上限 200→500、客户端按 400 分片），API 限流 600→6000/分钟；`/api/v1/search` 返回完整列表（去掉 100 命中与 800 扫描上限，snippet 加长）；导入 replace 模式彻底清空会话/回收站/同步流水（**含墓碑**）；移除 `importImages` 设置项，图片导入恒定开启。
+- `v2.6.1`：修复**布局根因**——设备管理卡片里残留一个多余的 `</div>`，把 `.main` 提前闭合，导致后续 section 全挂在 `.body` 下，`.main>section` 规则全部失效，表现为数据同步/设置/个人资料页内容挤在右侧且无滚动条；同时删掉设备管理的重复设备列表卡、修复侧边栏拖动（改用按下时宽度+位移，点击手柄不再跳变）、美化侧边栏（圆角项/时间分栏线/搜索框）、聊天消息改为仿 chat-demo 的浅灰气泡右对齐 + 助手无气泡纯文本。
+- `v2.6.0`：会话侧边栏重构（时间分栏、搜索框移入、宽度可调、全量渲染不再只显示 100 条、多选、「···」菜单四项操作）；聊天预览支持代码块高亮/复制、链接与联网搜索结果可点击、附件下载；令牌创建移到设备管理并去掉单令牌能力限制；备份/维护/审计/导入/清空/清空回收站集中到数据同步；设置新增日志导出（CSV）；最近活动展示全部接口；修复清空回收站误删墓碑导致客户端无法同步删除的问题。
+- `v2.5.1`：修复导入后的同步错乱——清空时给被删会话写墓碑（此前客户端拿不到删除信号，旧会话永久残留）；同 id 不再同时发墓碑与新增（会让客户端删掉本地后不再拉取，会话消失）；同 id 的 `updatedAt` 抬到原值 +1ms，让客户端 LWW 愿意采纳导入内容。
+- `v2.5.0`：修复自动抄写丢助手回复（续推路径只喂 usage 帧、裸 JSON 帧无换行导致解析全失败、采样器只保留尾部 64KB）；`updatedAt` 改用内容时间，导入的历史会话不再全显示「今天」；导入改为「清空后替换」；令牌支持名称/有效期/能力白名单/临时禁用；新增 `GET /api/v1/sync/index`（只同步标题，点开再拉正文）与 `GET /api/v1/search`（服务端搜索）；`changesPage` 500→2000。
+- `v2.4.2`：补齐 CORS 预检白名单（`x-relay-session-id`、`x-relay-stream-id`、`last-event-id`、`x-file-name`、`x-file-mime`），修复 WebView「只能同步、不能聊天」与附件归档失败；自动抄写同时接受 `?session_id=` 查询参数；联网搜索结果保留 URL 并在 WebUI 渲染成可点击外链；导入默认覆盖同名会话（可在设置关闭）；新增 `POST /web/chats/clear` 清空历史记录（二次确认）。
+- `v2.4.1`：聊天记录导入改为流式上传 + 按需解压（真实 225MB / 1471 会话 / 643 张图，7 秒、峰值 89MB；旧版整包读内存且 64MB 上限会直接拒绝），WebUI 加两段式导入进度条、新增 `GET/POST /web/settings` 与「更多设置/运行信息」面板，保留策略改为即时生效。
+- `v2.4.0`：接口可用性修复与记录导入——`relay/info` 增加 `chatMirror`（客户端可免手动同步）；代理支持 `/v1/*`、`/anthropic/*` 等直连路径（自动补前缀，解决客户端 base URL 少配一层就 404）；新增 `GET /api/v1/relay/diagnose` 自检；抄写与导入均保留思考过程、附件、联网搜索块（并修复多轮历史里 assistant 被错标成 user 的问题）；新增 `POST /web/import` 导入 `deepseek_data-*.zip`；WebUI 修复页面无法滚动、空状态重复累加、品牌与搜索框显示，补图标与切页动画。
+- `v2.3.0`：同步语义重做——走中继的对话由服务端自动抄写（`x-relay-session-id`），客户端无需手动上传；删除改为软删除进回收站，保留期 1/7/14/30 天可恢复；WebUI 登录不再产生设备令牌；新增能力开关（可禁用聊天/语音/文件/搜索/工具/同步）、设备管理、全量同步；修复 tokens 统计（此前只统计输入）。
+- `v2.2.0`：WebUI 改版——可折叠侧边栏、控制台式概览（堆叠条形图 + 每服务面积图、6 档时间尺度）、接口设置合并上游与 DSH、数据管理独立成页、WebUI 会话令牌不可吊销；calls 表记录 service/model/tokens/计费单位。
+- `v2.1.0`：从 auth-demo 移植四项增强——上游熔断与退避重试、SSE 断点续推、文件原件归档、Argon2id 口令（兼容旧 scrypt 并自动升级）；全部对旧客户端向后兼容。
+- `v2.0.0`：统一 `/api/v1`、上游多配置、DSH 账号托管、审计、批量事务、payload 压缩、v1 数据库自动升级；备份管理、已吊销令牌清理、内置 HTTPS/301 跳转、Android WebView 来源默认放行。
+- `v1`（`serve.zip` 0.1.0）：登录、代理、同步、基础 WebUI。v2 完全兼容其接口与数据库。
+- `v2.6.8`：**多设备实时同步基础 + 一批修复**。新增 SSE 端点 `GET /api/v1/sync/stream`（`store.onChange` 订阅，写入提交后推送 `{id,rev,updatedAt,deleted,cursor}`，25s 心跳，只推本用户）。修复 `listSessionIndex` 未按 `pinned` 排序且不返回 pinned（置顶现在生效，索引接口带 `pinned` 字段）；`PATCH /web/chats/:id/pin` 支持 `{pinned:false}` 取消置顶。新增 `PATCH /web/tokens/:id` 支持 `{name}` 改名（原只支持 disabled），WebUI 令牌列表加「改名」按钮。备份列表每项标注「数据库 X + 附件 Y(共享)」，明确附件是共享镜像不按份重复。仪表盘存储占用改用统一口径（正文+附件去重），原来只显示会话正文严重低估。OCR 页数扩充字段名并加 1 页兜底。删除多处说明文案。
+- `v2.6.9`：**WebUI 大改版**。①会话管理：删除多选「完成」按钮，搜索栏下新增全选/反选/删除操作栏（不遮挡列表）；Markdown 渲染重写（标题/列表/表格/引用/行内代码/链接），内置 KaTeX 渲染数学公式（`public/vendor/katex`，离线可用，`/vendor/*` 静态路由带路径穿越防护）；AI 回复加气泡；联网搜索结果改为整块可点的卡片（标题+域名+摘要）。②数据同步页：拆成「数据存储/数据备份/数据维护/审计日志」四个 tab；存储占用加环形图与图例；维护操作改为卡片网格 + 独立危险区；审计日志页内集成导出。③新增「上游接口」页：已配置的上游（统一 DSH 账号与 API 上游，按优先级排序、上移下移、余额阈值、改名、删除）+ 登录 DSH 账号 + API 接入。DB v7 给 `upstreams`/`dsh_accounts` 加 `priority`/`min_balance`；新增 `GET /api/v1/upstreams/all`、`PATCH /api/v1/upstreams/{dsh|api}/:id/priority`、`PATCH/DELETE /api/v1/upstreams/:id`。④备份：显示相对时间、附件共享体积、新增逐份「校验」。⑤动画：tab 切换、多选栏滑入、菜单弹出/收起、列表新增项入场、分段按钮过渡。⑥WebUI 订阅 `sync/stream`，客户端新建会话时侧边栏自动置顶并播放动画。
+- `v2.6.9`（修正）：**SSE 只推给「其他设备」**。变更事件新增 `origin`（发起写入的 token id），`/api/v1/sync/stream` 会跳过与自身 token 相同的事件。语义：**发送方不收到自己刚提交的变更**——它本就知道结果，再推一次只会触发无意义的重复拉取（长对话时尤其明显）。服务端产生的变更（对话抄写、归档导入）`origin` 为空，所有设备都会收到。实现：`upsertSession` / `batchUpsert` / `upsertSessionFromServer` 全部接受 `origin` 参数，proxy 抄写时传 `auth.tokenRow.id`。**客户端无需改动**，写入结果以 HTTP 响应里的 `rev` 为准。测试：`test/sse-origin-test.mjs`。

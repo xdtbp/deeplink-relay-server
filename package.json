@@ -1,0 +1,33 @@
+{
+  "name": "dafeiyu-relay",
+  "version": "2.7.0",
+  "private": true,
+  "type": "module",
+  "description": "中继服务器 v2：全接口转发 + 多端会话同步 + DSH 账号托管 + WebUI",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "dev": "node --watch src/server.mjs",
+    "smoke": "node test/smoke.mjs",
+    "test:proxy": "node test/proxy-test.mjs",
+    "test:proxy-auth": "node test/proxy-auth-test.mjs",
+    "test:migration": "node test/migration-test.mjs",
+    "test:perf": "node test/perf-test.mjs",
+    "test:backup": "node test/backup-test.mjs",
+    "test:resilience": "node test/resilience-test.mjs",
+    "test:password": "node test/password-test.mjs",
+    "test:files": "node test/files-test.mjs",
+    "test:resume": "node test/resume-test.mjs",
+    "test:import": "node test/import-test.mjs",
+    "test:webui": "node test/webui-build-test.mjs",
+    "test:ui": "node test/ui-redesign-test.mjs",
+    "cert": "node scripts/gen-cert.mjs",
+    "restore": "node scripts/restore.mjs",
+    "test:update": "node test/update-test.mjs"
+  },
+  "dependencies": {
+    "argon2": "^0.41.1"
+  }
+}

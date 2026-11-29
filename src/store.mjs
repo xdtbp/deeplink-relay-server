@@ -1,0 +1,1713 @@
+/**
+ * 存储层：Node 内置 SQLite（node:sqlite），WAL + 批量事务。
+ *
+ * 设计要点：
+ *  - 聊天同步是写多读多的 IO 场景：WAL 让读写不互斥，批量推送合并成一个事务；
+ *  - 每会话独立 rev，写入必须带 baseRev，冲突返回当前内容交给客户端裁决；
+ *  - changes 只追加，自增 seq 作为游标；超过保留期且各设备已确认的流水会被清理；
+ *  - payload 以 BLOB 存，超过阈值 gzip，既省磁盘也省 WAL 写入量；
+ *  - DSH 令牌与上游 Key 用 AES-256-GCM 加密，AAD 绑定记录 id。
+ */
+import { DatabaseSync } from 'node:sqlite'
+import { mkdirSync, readdirSync, statSync, unlinkSync, copyFileSync } from 'node:fs'
+import path from 'node:path'
+import { gzipSync, gunzipSync } from 'node:zlib'
+import { randomBytes } from 'node:crypto'
+import { config } from './config.mjs'
+import { SecretBox, hashPassword, sha256, randomToken } from './crypto.mjs'
+
+const now = () => Date.now()
+const newId = (prefix) => `${prefix}_${randomBytes(8).toString('hex')}`
+const clampTime = (value) => {
+  const at = Number(value)
+  if (!Number.isFinite(at) || at <= 0) return now()
+  // 客户端时钟可能超前；夹到 5 分钟内，避免「未来时间戳永远赢」
+  return Math.min(at, now() + 5 * 60_000)
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS users (
+  id         TEXT PRIMARY KEY,
+  username   TEXT NOT NULL UNIQUE,
+  pass_hash  TEXT NOT NULL,
+  is_admin   INTEGER NOT NULL DEFAULT 0,
+  disabled   INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tokens (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  prefix     TEXT NOT NULL DEFAULT '',
+  device     TEXT NOT NULL DEFAULT '',
+  kind       TEXT NOT NULL DEFAULT 'device',
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  last_seen  INTEGER NOT NULL DEFAULT 0,
+  revoked_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_tokens_user ON tokens(user_id);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS upstreams (
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL UNIQUE,
+  kind        TEXT NOT NULL DEFAULT 'deepseek',
+  base_url    TEXT NOT NULL,
+  api_key_enc TEXT NOT NULL DEFAULT '',
+  enabled     INTEGER NOT NULL DEFAULT 1,
+  is_default  INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dsh_accounts (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL,
+  name       TEXT NOT NULL,
+  token_enc  TEXT NOT NULL DEFAULT '',
+  device_id  TEXT NOT NULL DEFAULT '',
+  profile    TEXT NOT NULL DEFAULT '{}',
+  status     TEXT NOT NULL DEFAULT 'ok',
+  is_default INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  last_used  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_dsh_user ON dsh_accounts(user_id);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  user_id   TEXT NOT NULL,
+  id        TEXT NOT NULL,
+  rev       INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL,
+  deleted   INTEGER NOT NULL DEFAULT 0,
+  payload   BLOB,
+  size      INTEGER NOT NULL DEFAULT 0,
+  encoding  TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (user_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user_time ON sessions(user_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS changes (
+  seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  rev        INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  deleted    INTEGER NOT NULL DEFAULT 0,
+  at         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_changes_user_seq ON changes(user_id, seq);
+
+CREATE TABLE IF NOT EXISTS cursors (
+  user_id    TEXT NOT NULL,
+  device_id  TEXT NOT NULL,
+  cursor     INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, device_id)
+);
+
+CREATE TABLE IF NOT EXISTS calls (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    TEXT NOT NULL,
+  at         INTEGER NOT NULL,
+  method     TEXT NOT NULL,
+  path       TEXT NOT NULL,
+  profile    TEXT NOT NULL DEFAULT '',
+  status     INTEGER NOT NULL,
+  ms         INTEGER NOT NULL,
+  stream     INTEGER NOT NULL DEFAULT 0,
+  dsh_id     TEXT NOT NULL DEFAULT '',
+  bytes      INTEGER NOT NULL DEFAULT 0,
+  service    TEXT NOT NULL DEFAULT '',
+  model      TEXT NOT NULL DEFAULT '',
+  tokens_in  INTEGER NOT NULL DEFAULT 0,
+  tokens_out INTEGER NOT NULL DEFAULT 0,
+  units      INTEGER NOT NULL DEFAULT 0,
+  unit_kind  TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_calls_user_at ON calls(user_id, at);
+
+CREATE TABLE IF NOT EXISTS audit (
+  id     INTEGER PRIMARY KEY AUTOINCREMENT,
+  at     INTEGER NOT NULL,
+  user_id TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  target TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  ip     TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_audit_at ON audit(at);
+
+CREATE TABLE IF NOT EXISTS app_files (
+  id          TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL,
+  sha256      TEXT NOT NULL,
+  storage_key TEXT NOT NULL,
+  size        INTEGER NOT NULL,
+  mime        TEXT NOT NULL DEFAULT '',
+  name        TEXT NOT NULL DEFAULT '',
+  is_image    INTEGER NOT NULL DEFAULT 0,
+  deleted     INTEGER NOT NULL DEFAULT 0,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_app_files_user ON app_files(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_app_files_sha ON app_files(sha256);
+
+CREATE TABLE IF NOT EXISTS app_file_refs (
+  user_id    TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  file_id    TEXT NOT NULL,
+  PRIMARY KEY (user_id, session_id, file_id)
+);
+CREATE INDEX IF NOT EXISTS idx_file_refs_file ON app_file_refs(file_id);
+`
+
+export class Store {
+  #db
+  #stmts = new Map()
+  /** 会话变更订阅者：写入提交后回调，供 SSE 实时推送给其他设备 */
+  #changeListeners = new Set()
+
+  /** 订阅会话变更；返回取消订阅函数 */
+  onChange(listener) {
+    this.#changeListeners.add(listener)
+    return () => this.#changeListeners.delete(listener)
+  }
+
+  /** 事务提交后广播；单个订阅者异常不影响其他订阅者与写入结果 */
+  #emitChange(event) {
+    if (this.#changeListeners.size === 0) return
+    for (const listener of this.#changeListeners) {
+      try {
+        listener(event)
+      } catch {
+        /* 订阅者异常不能影响写库 */
+      }
+    }
+  }
+
+  constructor(file = config.dbFile) {
+    if (file !== ':memory:') mkdirSync(path.dirname(file), { recursive: true })
+    this.#db = new DatabaseSync(file)
+    this.file = file
+    this.#tune()
+    this.#db.exec(SCHEMA)
+    this.#migrate()
+    // 索引依赖迁移后的列，必须放在 #migrate 之后；老库不会因缺列而失败
+    this.#db.exec('CREATE INDEX IF NOT EXISTS idx_calls_user_service ON calls(user_id, service, at)')
+    // 品牌统一：旧库的默认显示名改成中性名称。放在迁移之外无条件执行（幂等），
+    // 否则升到 v7 的库不会再进迁移分支；用户自定义成别的名字不会被覆盖。
+    // 旧名用转义写法，避免源码与产物里残留历史品牌字样。
+    const legacyName = '\u5927\u98de\u9c7c\u4e2d\u7ee7'
+    this.#db.exec(
+      `UPDATE settings SET value = '中继服务器'
+       WHERE key = 'relayName' AND value IN ('${legacyName}', 'dafeiyu', 'dafeiyu 中继', 'dafeiyu中继')`
+    )
+    this.pruneCalls(now() - config.callRetentionDays * 86400_000)
+  }
+
+  #tune() {
+    const pragmas = [
+      'PRAGMA journal_mode = WAL;',
+      'PRAGMA synchronous = NORMAL;',
+      'PRAGMA busy_timeout = 5000;',
+      'PRAGMA foreign_keys = ON;',
+      'PRAGMA cache_size = -65536;',
+      'PRAGMA mmap_size = 268435456;',
+      'PRAGMA temp_store = MEMORY;',
+      'PRAGMA wal_autocheckpoint = 1000;',
+      'PRAGMA journal_size_limit = 67108864;',
+    ]
+    for (const sql of pragmas) this.#db.exec(sql)
+  }
+
+  /** 从 v1（serve.zip）/ v2 平滑升级：缺列就补列，缺表由 SCHEMA 建 */
+  #migrate() {
+    const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
+    // 迁移脚本整体幂等（add 会先查列是否存在），所以只在已是最新版本时跳过
+    if (version >= 7) return
+    const columns = (table) =>
+      new Set(this.#db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name))
+    const add = (table, column, ddl) => {
+      if (!columns(table).has(column)) this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`)
+    }
+    add('users', 'disabled', 'disabled INTEGER NOT NULL DEFAULT 0')
+    add('tokens', 'prefix', "prefix TEXT NOT NULL DEFAULT ''")
+    add('tokens', 'revoked_at', 'revoked_at INTEGER NOT NULL DEFAULT 0')
+    add('sessions', 'size', 'size INTEGER NOT NULL DEFAULT 0')
+    add('sessions', 'encoding', "encoding TEXT NOT NULL DEFAULT ''")
+    add('changes', 'at', 'at INTEGER NOT NULL DEFAULT 0')
+    add('calls', 'profile', "profile TEXT NOT NULL DEFAULT ''")
+    add('calls', 'dsh_id', "dsh_id TEXT NOT NULL DEFAULT ''")
+    add('calls', 'bytes', 'bytes INTEGER NOT NULL DEFAULT 0')
+    // v3：用量图表所需的模型与计费维度
+    add('calls', 'service', "service TEXT NOT NULL DEFAULT ''")
+    add('calls', 'model', "model TEXT NOT NULL DEFAULT ''")
+    add('calls', 'tokens_in', 'tokens_in INTEGER NOT NULL DEFAULT 0')
+    add('calls', 'tokens_out', 'tokens_out INTEGER NOT NULL DEFAULT 0')
+    add('calls', 'units', 'units INTEGER NOT NULL DEFAULT 0')
+    add('calls', 'unit_kind', "unit_kind TEXT NOT NULL DEFAULT ''")
+    // v4：会话软删除（回收站）、设备表、令牌种类
+    add('tokens', 'kind', "kind TEXT NOT NULL DEFAULT 'device'")
+    add('sessions', 'deleted_at', 'deleted_at INTEGER NOT NULL DEFAULT 0')
+    add('sessions', 'title', "title TEXT NOT NULL DEFAULT ''")
+    this.#db.exec(`UPDATE tokens SET kind = 'session' WHERE device = 'webui' AND kind = 'device'`)
+    // v1 的会话没有 size，补一次，避免统计一直显示 0
+    this.#db.exec('UPDATE sessions SET size = LENGTH(payload) WHERE size = 0 AND payload IS NOT NULL')
+    // v5：令牌名称、能力白名单、临时禁用
+    add('tokens', 'name', "name TEXT NOT NULL DEFAULT ''")
+    add('tokens', 'capabilities', "capabilities TEXT NOT NULL DEFAULT ''")
+    add('tokens', 'disabled_at', 'disabled_at INTEGER NOT NULL DEFAULT 0')
+    // v6：会话置顶
+    add('sessions', 'pinned', 'pinned INTEGER NOT NULL DEFAULT 0')
+    // v7：上游优先级与余额阈值
+    //   priority：小的先用（0 最高），同值时按创建时间
+    //   min_balance：低于该值（分/元由上游决定，统一用最小单位）跳过；0 表示不检查
+    add('upstreams', 'priority', 'priority INTEGER NOT NULL DEFAULT 100')
+    add('upstreams', 'min_balance', 'min_balance REAL NOT NULL DEFAULT 0')
+    add('dsh_accounts', 'priority', 'priority INTEGER NOT NULL DEFAULT 100')
+    add('dsh_accounts', 'min_balance', 'min_balance REAL NOT NULL DEFAULT 0')
+    this.#db.exec('PRAGMA user_version = 7;')
+  }
+
+  #stmt(sql) {
+    let stmt = this.#stmts.get(sql)
+    if (!stmt) {
+      stmt = this.#db.prepare(sql)
+      this.#stmts.set(sql, stmt)
+    }
+    return stmt
+  }
+
+  #write(fn) {
+    this.#db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = fn()
+      this.#db.exec('COMMIT')
+      return result
+    } catch (error) {
+      try {
+        this.#db.exec('ROLLBACK')
+      } catch {
+        /* 回滚失败时保留原始错误 */
+      }
+      throw error
+    }
+  }
+
+  close() {
+    try {
+      this.#db.exec('PRAGMA optimize;')
+      this.#db.exec('PRAGMA wal_checkpoint(TRUNCATE);')
+    } catch {
+      /* 关闭时的优化失败不影响退出 */
+    }
+    this.#db.close()
+  }
+
+  /* ------------------------------------------------------------ 用户 */
+
+  async createUser(username, password, isAdmin = false) {
+    const id = newId('u')
+    const hash = await hashPassword(password)
+    this.#stmt(
+      'INSERT INTO users (id, username, pass_hash, is_admin, disabled, created_at) VALUES (?, ?, ?, ?, 0, ?)'
+    ).run(id, username, hash, isAdmin ? 1 : 0, now())
+    return { id, username, isAdmin }
+  }
+
+  findUserByName(username) {
+    return this.#stmt('SELECT * FROM users WHERE username = ?').get(String(username)) ?? null
+  }
+
+  findUserById(id) {
+    return this.#stmt('SELECT * FROM users WHERE id = ?').get(String(id)) ?? null
+  }
+
+  listUsers() {
+    return this.#stmt(
+      'SELECT id, username, is_admin, disabled, created_at FROM users ORDER BY created_at'
+    ).all()
+  }
+
+  async setPassword(userId, password) {
+    const hash = await hashPassword(password)
+    this.#stmt('UPDATE users SET pass_hash = ? WHERE id = ?').run(hash, userId)
+  }
+
+  /** 登录时把旧算法口令升级为新算法；只改哈希，不吊销会话 */
+  upgradePasswordHash(userId, hash) {
+    return this.#stmt('UPDATE users SET pass_hash = ? WHERE id = ?').run(hash, userId).changes
+  }
+
+  /* ------------------------------------------------------------ 文件归档 */
+
+  insertAppFile({ id, userId, sha, storageKey, size, mime, name, isImage }) {
+    return this.#stmt(
+      `INSERT OR REPLACE INTO app_files
+       (id, user_id, sha256, storage_key, size, mime, name, is_image, deleted, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+    ).run(id, userId, sha, storageKey, size, mime, name, isImage, now()).changes
+  }
+
+  getAppFile(userId, id) {
+    return this.#stmt(
+      'SELECT id, user_id, sha256, storage_key, size, mime, name, is_image, deleted, created_at FROM app_files WHERE id = ? AND user_id = ?'
+    ).get(id, userId)
+  }
+
+  findAppFileOwners(id) {
+    return this.#stmt('SELECT DISTINCT user_id FROM app_files WHERE id = ?').all(id).map((r) => r.user_id)
+  }
+
+  listAppFiles(userId, limit = 100) {
+    return this.#stmt(
+      'SELECT id, sha256, size, mime, name, is_image, created_at FROM app_files WHERE user_id = ? AND deleted = 0 ORDER BY created_at DESC LIMIT ?'
+    ).all(userId, limit)
+  }
+
+  syncAppFileRefs(userId, sessionId, fileIds) {
+    const remove = this.#stmt('DELETE FROM app_file_refs WHERE user_id = ? AND session_id = ?')
+    const add = this.#stmt('INSERT OR IGNORE INTO app_file_refs (user_id, session_id, file_id) VALUES (?, ?, ?)')
+    const tx = () => {
+      remove.run(userId, sessionId)
+      for (const fileId of fileIds) {
+        if (typeof fileId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(fileId)) add.run(userId, sessionId, fileId)
+      }
+    }
+    this.#db.exec('BEGIN IMMEDIATE')
+    try {
+      tx()
+      this.#db.exec('COMMIT')
+    } catch (error) {
+      this.#db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  deleteAppFile(userId, id) {
+    return this.#stmt('UPDATE app_files SET deleted = 1 WHERE id = ? AND user_id = ?').run(id, userId).changes
+  }
+
+  setDisabled(userId, disabled) {
+    this.#stmt('UPDATE users SET disabled = ? WHERE id = ?').run(disabled ? 1 : 0, userId)
+  }
+
+  deleteUser(id) {
+    this.#write(() => {
+      for (const table of ['tokens', 'changes', 'sessions', 'cursors', 'calls', 'dsh_accounts']) {
+        this.#stmt(`DELETE FROM ${table} WHERE user_id = ?`).run(id)
+      }
+      this.#stmt('DELETE FROM users WHERE id = ?').run(id)
+    })
+  }
+
+  /* ------------------------------------------------------------ 令牌 */
+
+  /**
+   * 签发令牌。
+   * kind=session 用于 WebUI 登录会话（不出现在令牌管理列表里，避免「网页登录也要令牌」的困惑）；
+   * kind=device 是给客户端设备用的接入令牌。
+   */
+  /**
+   * 签发令牌。
+   * options.name         备注名
+   * options.capabilities 允许的能力数组；空数组表示「全部允许」
+   * options.expiresAt    绝对过期时间（毫秒），优先于 days；传 0 表示永不过期
+   */
+  issueToken(userId, device = '', days = 90, kind = 'device', options = {}) {
+    const token = randomToken('shr_', 32)
+    const id = newId('t')
+    const created = now()
+    const name = String(options.name ?? '').slice(0, 60)
+    const capabilities = Array.isArray(options.capabilities)
+      ? options.capabilities.filter((c) => typeof c === 'string').slice(0, 12)
+      : []
+    const capsJson = capabilities.length ? JSON.stringify(capabilities) : ''
+    let expires
+    if (options.expiresAt !== undefined) {
+      const wanted = Number(options.expiresAt)
+      // 0 或负数 → 永不过期（用 0 表示，findToken 会跳过过期判断）
+      expires = Number.isFinite(wanted) && wanted > 0 ? wanted : 0
+    } else {
+      expires = created + Math.max(1, Number(days) || 90) * 86400_000
+    }
+    const prefix = token.slice(0, 12)
+    this.#stmt(
+      `INSERT INTO tokens (id, user_id, token_hash, prefix, device, kind, name, capabilities, created_at, expires_at, last_seen, revoked_at, disabled_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0)`
+    ).run(id, userId, sha256(token), prefix, String(device).slice(0, 80), kind, name, capsJson, created, expires)
+    return { token, id, prefix, name, capabilities, expiresAt: expires, createdAt: created }
+  }
+
+  findToken(token) {
+    if (!token || token.length > 200) return null
+    const row = this.#stmt('SELECT * FROM tokens WHERE token_hash = ?').get(sha256(token))
+    if (!row) return null
+    // 吊销与过期在这里拦；禁用交给上层给出更明确的原因
+    if (row.revoked_at) return null
+    if (row.expires_at > 0 && row.expires_at < now()) return null
+    return row
+  }
+
+  /** 不过滤状态：用于把「已禁用」和「已失效」区分开，给出可读错误 */
+  findTokenRaw(token) {
+    if (!token || token.length > 200) return null
+    return this.#stmt('SELECT * FROM tokens WHERE token_hash = ?').get(sha256(token)) ?? null
+  }
+
+  /** 临时禁用 / 恢复；不删记录，客户端凭据保持不变 */
+  /** 改令牌备注名；返回是否命中（未吊销且属于该用户） */
+  setTokenName(id, userId, name) {
+    return this.#stmt(
+      'UPDATE tokens SET name = ? WHERE id = ? AND user_id = ? AND revoked_at = 0'
+    ).run(String(name).slice(0, 60), id, userId).changes > 0
+  }
+
+  setTokenDisabled(id, userId, disabled) {
+    return this.#stmt(
+      'UPDATE tokens SET disabled_at = ? WHERE id = ? AND user_id = ? AND revoked_at = 0'
+    ).run(disabled ? now() : 0, id, userId).changes
+  }
+
+  touchToken(id, lastSeen) {
+    this.#stmt('UPDATE tokens SET last_seen = ? WHERE id = ?').run(lastSeen, id)
+  }
+
+  /** 令牌管理列表只列设备令牌；WebUI 会话令牌对用户不可见 */
+  listTokens(userId) {
+    return this.#stmt(
+      `SELECT id, prefix, device, kind, name, capabilities, created_at, expires_at, last_seen, revoked_at, disabled_at
+       FROM tokens WHERE user_id = ? AND kind = 'device' ORDER BY created_at DESC`
+    ).all(userId)
+  }
+
+  /** 设备列表：按 device 聚合设备令牌的最近活跃时间 */
+  listDevices(userId) {
+    return this.#stmt(
+      `SELECT device,
+              MAX(last_seen) AS last_seen,
+              MIN(created_at) AS created_at,
+              COUNT(*) AS token_count,
+              SUM(CASE WHEN revoked_at > 0 THEN 1 ELSE 0 END) AS revoked_count
+       FROM tokens
+       WHERE user_id = ? AND kind = 'device' AND device <> ''
+       GROUP BY device
+       ORDER BY last_seen DESC`
+    ).all(userId)
+  }
+
+  revokeByDevice(userId, device) {
+    return this.#stmt(
+      'UPDATE tokens SET revoked_at = ? WHERE user_id = ? AND device = ? AND kind = ? AND revoked_at = 0'
+    ).run(now(), userId, String(device), 'device').changes
+  }
+
+  getTokenById(userId, id) {
+    return this.#stmt('SELECT id, device, revoked_at FROM tokens WHERE id = ? AND user_id = ?').get(id, userId)
+  }
+
+  revokeToken(id, userId) {
+    return this.#stmt('UPDATE tokens SET revoked_at = ? WHERE id = ? AND user_id = ?').run(now(), id, userId)
+      .changes
+  }
+
+  /** 从列表彻底删除：只允许已吊销或已过期的令牌，避免误删在用令牌 */
+  purgeToken(id, userId) {
+    return this.#stmt(
+      `DELETE FROM tokens WHERE id = ? AND user_id = ?
+         AND (revoked_at > 0 OR (expires_at > 0 AND expires_at < ?))`
+    ).run(id, userId, now()).changes
+  }
+
+  /** 一键清理自己所有已吊销 / 已过期的令牌 */
+  purgeRevoked(userId) {
+    return this.#stmt('DELETE FROM tokens WHERE user_id = ? AND (revoked_at > 0 OR expires_at < ?)').run(
+      userId,
+      now()
+    ).changes
+  }
+
+  revokeAll(userId) {
+    return this.#stmt('UPDATE tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at = 0').run(now(), userId)
+      .changes
+  }
+
+  /* ------------------------------------------------------------ 配置 */
+
+  getSetting(key, fallback = null) {
+    const row = this.#stmt('SELECT value FROM settings WHERE key = ?').get(key)
+    return row ? row.value : fallback
+  }
+
+  setSetting(key, value) {
+    this.#stmt(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    ).run(key, String(value))
+  }
+
+  /* ------------------------------------------------------------ 上游 */
+
+  listUpstreams() {
+    return this.#stmt(
+      `SELECT id, name, kind, base_url, enabled, is_default, created_at, updated_at,
+              priority, min_balance,
+              CASE WHEN api_key_enc = '' THEN 0 ELSE 1 END AS has_key
+       FROM upstreams ORDER BY priority ASC, is_default DESC, created_at`
+    ).all()
+  }
+
+  /**
+   * 统一上游视图：DSH 账号 + API 上游，按优先级合并。
+   * WebUI「已配置的上游 API」用它展示与排序，用户不必关心底层是哪种。
+   */
+  listAllUpstreams(userId) {
+    const api = this.#stmt(
+      `SELECT id, name, kind, base_url, enabled, is_default, priority, min_balance,
+              CASE WHEN api_key_enc = '' THEN 0 ELSE 1 END AS has_key,
+              created_at, updated_at
+       FROM upstreams ORDER BY priority ASC, created_at`
+    ).all().map((row) => ({ ...row, source: 'api' }))
+    const dsh = this.#stmt(
+      `SELECT id, name, status, is_default, priority, min_balance, profile, created_at, updated_at, last_used
+       FROM dsh_accounts WHERE user_id = ? ORDER BY priority ASC, created_at`
+    ).all(userId).map((row) => ({ ...row, source: 'dsh' }))
+    return [...dsh, ...api].sort((a, b) => {
+      const pa = Number(a.priority ?? 100)
+      const pb = Number(b.priority ?? 100)
+      return pa !== pb ? pa - pb : Number(a.created_at) - Number(b.created_at)
+    })
+  }
+
+  /** 调整优先级与余额阈值；source 决定改哪张表 */
+  setUpstreamPriority(source, id, userId, { priority, minBalance }) {
+    const sets = []
+    const args = []
+    if (priority !== undefined && priority !== null) {
+      sets.push('priority = ?')
+      args.push(Math.max(0, Math.trunc(Number(priority)) || 0))
+    }
+    if (minBalance !== undefined && minBalance !== null) {
+      sets.push('min_balance = ?')
+      args.push(Math.max(0, Number(minBalance) || 0))
+    }
+    if (!sets.length) return false
+    sets.push('updated_at = ?')
+    args.push(now())
+    if (source === 'dsh') {
+      args.push(id, userId)
+      return this.#stmt(
+        `UPDATE dsh_accounts SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`
+      ).run(...args).changes > 0
+    }
+    args.push(id)
+    return this.#stmt(`UPDATE upstreams SET ${sets.join(', ')} WHERE id = ?`).run(...args).changes > 0
+  }
+
+  /** 可用的 API 上游，按优先级排序（余额/停用过滤在前端与代理各自处理） */
+  enabledUpstreamsByPriority() {
+    return this.#stmt(
+      'SELECT * FROM upstreams WHERE enabled = 1 ORDER BY priority ASC, is_default DESC, created_at'
+    ).all()
+  }
+
+  getUpstream(idOrName) {
+    return (
+      this.#stmt('SELECT * FROM upstreams WHERE id = ?').get(String(idOrName)) ??
+      this.#stmt('SELECT * FROM upstreams WHERE name = ?').get(String(idOrName)) ??
+      null
+    )
+  }
+
+  /** 默认上游：先尊重 is_default，再按优先级；余额不足的跳过（阈值 0 表示不检查） */
+  defaultUpstream() {
+    const rows = this.#stmt(
+      `SELECT * FROM upstreams WHERE enabled = 1
+       ORDER BY is_default DESC, priority ASC, created_at`
+    ).all()
+    if (!rows.length) return null
+    // 余额信息只对 DSH 账号有意义，API 上游的余额中继无从得知，视为可用
+    for (const row of rows) {
+      const min = Number(row.min_balance ?? 0)
+      if (min <= 0) return row
+      // 只对已知余额的上游做过滤；未知余额不拦，避免误伤
+      const known = Number(row.balance)
+      if (!Number.isFinite(known)) return row
+      if (known >= min) return row
+    }
+    // 全部低于阈值时退回第一个可用，避免彻底不可用
+    return rows[0]
+  }
+
+  createUpstream({ name, baseUrl, kind = 'deepseek', apiKey = '', isDefault = false }) {
+    const id = newId('up')
+    const at = now()
+    this.#write(() => {
+      if (isDefault) this.#stmt('UPDATE upstreams SET is_default = 0').run()
+      this.#stmt(
+        `INSERT INTO upstreams (id, name, kind, base_url, api_key_enc, enabled, is_default, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)`
+      ).run(
+        id,
+        name,
+        kind,
+        baseUrl,
+        apiKey ? SecretBox.seal(apiKey, `upstream:${id}`) : '',
+        isDefault ? 1 : 0,
+        at,
+        at
+      )
+    })
+    return id
+  }
+
+  updateUpstream(id, patch) {
+    const row = this.#stmt('SELECT * FROM upstreams WHERE id = ?').get(id)
+    if (!row) return false
+    const at = now()
+    this.#write(() => {
+      if (patch.name !== undefined) this.#stmt('UPDATE upstreams SET name = ? WHERE id = ?').run(patch.name, id)
+      if (patch.baseUrl !== undefined) {
+        this.#stmt('UPDATE upstreams SET base_url = ? WHERE id = ?').run(patch.baseUrl, id)
+      }
+      if (patch.kind !== undefined) this.#stmt('UPDATE upstreams SET kind = ? WHERE id = ?').run(patch.kind, id)
+      if (patch.enabled !== undefined) {
+        this.#stmt('UPDATE upstreams SET enabled = ? WHERE id = ?').run(patch.enabled ? 1 : 0, id)
+      }
+      if (patch.apiKey !== undefined) {
+        const enc = patch.apiKey ? SecretBox.seal(patch.apiKey, `upstream:${id}`) : ''
+        this.#stmt('UPDATE upstreams SET api_key_enc = ? WHERE id = ?').run(enc, id)
+      }
+      if (patch.isDefault) {
+        this.#stmt('UPDATE upstreams SET is_default = 0').run()
+        this.#stmt('UPDATE upstreams SET is_default = 1 WHERE id = ?').run(id)
+      }
+      this.#stmt('UPDATE upstreams SET updated_at = ? WHERE id = ?').run(at, id)
+    })
+    return true
+  }
+
+  deleteUpstream(id) {
+    this.#write(() => {
+      this.#stmt('DELETE FROM upstreams WHERE id = ?').run(id)
+      const left = this.#stmt('SELECT id FROM upstreams ORDER BY created_at LIMIT 1').get()
+      if (left) this.#stmt('UPDATE upstreams SET is_default = 1 WHERE id = ?').run(left.id)
+    })
+  }
+
+  decryptUpstreamKey(row) {
+    return row?.api_key_enc ? SecretBox.open(row.api_key_enc, `upstream:${row.id}`) : ''
+  }
+
+  /* ------------------------------------------------------------ DSH 账号 */
+
+  listDsh(userId) {
+    return this.#stmt(
+      `SELECT id, name, device_id, profile, status, is_default, created_at, updated_at, last_used
+       FROM dsh_accounts WHERE user_id = ? ORDER BY is_default DESC, created_at`
+    ).all(userId)
+  }
+
+  getDsh(userId, id) {
+    return (
+      this.#stmt('SELECT * FROM dsh_accounts WHERE user_id = ? AND id = ?').get(userId, id) ?? null
+    )
+  }
+
+  defaultDsh(userId) {
+    return (
+      this.#stmt(
+        'SELECT * FROM dsh_accounts WHERE user_id = ? AND status = ? ORDER BY is_default DESC, created_at LIMIT 1'
+      ).get(userId, 'ok') ?? null
+    )
+  }
+
+  countDsh(userId) {
+    return this.#stmt('SELECT COUNT(*) AS n FROM dsh_accounts WHERE user_id = ?').get(userId).n
+  }
+
+  createDsh(userId, { name, token = '', profile = {}, deviceId = '', isDefault = false }) {
+    const id = newId('dsh')
+    const at = now()
+    this.#write(() => {
+      if (isDefault) this.#stmt('UPDATE dsh_accounts SET is_default = 0 WHERE user_id = ?').run(userId)
+      this.#stmt(
+        `INSERT INTO dsh_accounts (id, user_id, name, token_enc, device_id, profile, status, is_default, created_at, updated_at, last_used)
+         VALUES (?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?, 0)`
+      ).run(
+        id,
+        userId,
+        name,
+        token ? SecretBox.seal(token, `dsh:${id}`) : '',
+        deviceId,
+        JSON.stringify(profile ?? {}),
+        isDefault ? 1 : 0,
+        at,
+        at
+      )
+    })
+    return id
+  }
+
+  updateDsh(userId, id, patch) {
+    const row = this.getDsh(userId, id)
+    if (!row) return false
+    this.#write(() => {
+      if (patch.name !== undefined) this.#stmt('UPDATE dsh_accounts SET name = ? WHERE id = ?').run(patch.name, id)
+      if (patch.profile !== undefined) {
+        this.#stmt('UPDATE dsh_accounts SET profile = ? WHERE id = ?').run(JSON.stringify(patch.profile), id)
+      }
+      if (patch.status !== undefined) {
+        this.#stmt('UPDATE dsh_accounts SET status = ? WHERE id = ?').run(patch.status, id)
+      }
+      if (patch.token !== undefined) {
+        this.#stmt('UPDATE dsh_accounts SET token_enc = ? WHERE id = ?').run(
+          patch.token ? SecretBox.seal(patch.token, `dsh:${id}`) : '',
+          id
+        )
+      }
+      if (patch.isDefault) {
+        this.#stmt('UPDATE dsh_accounts SET is_default = 0 WHERE user_id = ?').run(userId)
+        this.#stmt('UPDATE dsh_accounts SET is_default = 1 WHERE id = ?').run(id)
+      }
+      this.#stmt('UPDATE dsh_accounts SET updated_at = ? WHERE id = ?').run(now(), id)
+    })
+    return true
+  }
+
+  deleteDsh(userId, id) {
+    return this.#stmt('DELETE FROM dsh_accounts WHERE user_id = ? AND id = ?').run(userId, id).changes > 0
+  }
+
+  touchDsh(userId, id) {
+    this.#stmt('UPDATE dsh_accounts SET last_used = ? WHERE user_id = ? AND id = ?').run(now(), userId, id)
+  }
+
+  decryptDshToken(row) {
+    return row?.token_enc ? SecretBox.open(row.token_enc, `dsh:${row.id}`) : ''
+  }
+
+  /* ------------------------------------------------------------ 会话同步 */
+
+  #encode(payload) {
+    if (payload === null || payload === undefined) {
+      return { blob: null, size: 0, encoding: '' }
+    }
+    const json = Buffer.from(JSON.stringify(payload))
+    if (config.sync.compressAbove > 0 && json.length >= config.sync.compressAbove) {
+      const packed = gzipSync(json, { level: 6 })
+      return { blob: packed, size: json.length, encoding: 'gzip' }
+    }
+    return { blob: json, size: json.length, encoding: '' }
+  }
+
+  #decode(row) {
+    if (!row || row.payload === null || row.payload === undefined) return null
+    try {
+      const raw = Buffer.isBuffer(row.payload) ? row.payload : Buffer.from(row.payload)
+      const json = row.encoding === 'gzip' ? gunzipSync(raw) : raw
+      return JSON.parse(json.toString('utf8'))
+    } catch {
+      return null
+    }
+  }
+
+  getSession(userId, id) {
+    return this.#stmt('SELECT * FROM sessions WHERE user_id = ? AND id = ?').get(userId, id) ?? null
+  }
+
+  sessionPayload(row) {
+    return {
+      id: row.id,
+      rev: row.rev,
+      updatedAt: row.updated_at,
+      deleted: Boolean(row.deleted),
+      deletedAt: row.deleted_at ? Number(row.deleted_at) : 0,
+      title: row.title || '',
+      payload: row.deleted ? null : this.#decode(row),
+    }
+  }
+
+  /** 会话列表：默认只列未删除的；回收站传 trash=true */
+  listSessions(userId, { limit = 200, offset = 0, trash = false } = {}) {
+    return this.#stmt(
+      `SELECT id, rev, updated_at, deleted, deleted_at, title, size, pinned
+       FROM sessions
+       WHERE user_id = ? AND deleted = ? AND deleted_at ${trash ? '>' : '='} 0
+       ORDER BY updated_at DESC LIMIT ? OFFSET ?`
+    ).all(userId, trash ? 1 : 0, Math.min(50000, Math.max(1, limit)), Math.max(0, offset))
+  }
+
+  countSessions(userId, { trash = false } = {}) {
+    return this.#stmt(
+      `SELECT COUNT(*) AS n FROM sessions
+       WHERE user_id = ? AND deleted = ? AND deleted_at ${trash ? '>' : '='} 0`
+    ).get(userId, trash ? 1 : 0).n
+  }
+
+  /**
+   * 服务器侧软删除：保留 payload，只打标记，进入回收站。
+   * 同时写一条 changes，让其他设备下次同步时也删掉这条（LWW 以服务端为准）。
+   */
+  softDeleteSession(userId, id, retentionDays) {
+    return this.#write(() => {
+      const current = this.getSession(userId, id)
+      if (!current) return { ok: false, reason: 'not_found' }
+      if (current.deleted) return { ok: false, reason: 'already_deleted' }
+      const rev = current.rev + 1
+      const at = now()
+      this.#stmt('UPDATE sessions SET rev = ?, deleted = 1, deleted_at = ? WHERE user_id = ? AND id = ?').run(
+        rev,
+        at,
+        userId,
+        id
+      )
+      this.#stmt(
+        'INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 1, ?)'
+      ).run(userId, id, rev, at, at)
+      void retentionDays
+      return { ok: true, rev, deletedAt: at }
+    })
+  }
+
+  /** 回收站恢复：清标记、payload 原样保留，rev 递增并广播 */
+  restoreSession(userId, id) {
+    return this.#write(() => {
+      const current = this.getSession(userId, id)
+      if (!current) return { ok: false, reason: 'not_found' }
+      if (!current.deleted) return { ok: false, reason: 'not_deleted' }
+      const rev = current.rev + 1
+      const at = now()
+      this.#stmt('UPDATE sessions SET rev = ?, deleted = 0, deleted_at = 0, updated_at = ? WHERE user_id = ? AND id = ?').run(
+        rev,
+        at,
+        userId,
+        id
+      )
+      this.#stmt(
+        'INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 0, ?)'
+      ).run(userId, id, rev, at, at)
+      return { ok: true, rev }
+    })
+  }
+
+  /** 彻底删除：物理移除会话与变更流水 */
+  purgeSession(userId, id) {
+    return this.#write(() => {
+      const changes = this.#stmt('DELETE FROM sessions WHERE user_id = ? AND id = ?').run(userId, id).changes
+      this.#stmt('DELETE FROM changes WHERE user_id = ? AND session_id = ?').run(userId, id)
+      return changes > 0
+    })
+  }
+
+  /**
+   * 触发全量同步：把每条存活会话刷一条 changes，让设备下次拉取时重新校验。
+   * 不改 rev / payload，避免客户端误判为内容变更而覆盖本地编辑。
+   */
+  touchAllSessions(userId) {
+    const rows = this.#stmt('SELECT id, rev, updated_at FROM sessions WHERE user_id = ? AND deleted = 0').all(userId)
+    if (!rows.length) return 0
+    this.#write(() => {
+      for (const row of rows) {
+        this.#stmt(
+          'INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 0, ?)'
+        ).run(userId, row.id, row.rev, row.updated_at, now())
+      }
+    })
+    return rows.length
+  }
+
+  /** 清空回收站 */
+  /** 清空该用户全部会话（含回收站）与同步流水；返回删除计数 */
+  /**
+   * 清空该用户全部会话（含回收站）与同步流水。
+   *
+   * 墓碑规则（关键，踩过坑）：
+   *  - 只为**不在新数据里**的 id 写 `changes.deleted=1`。如果同一个 id 既发墓碑又发新增，
+   *    客户端会先把它记进 removed、同一批里又因为「本地还在」而不拉新内容，
+   *    最后 apply 时把本地删掉——会话直接消失。
+   *  - 墓碑 seq 一定大于客户端游标（AUTOINCREMENT 不回退），下次同步能收到删除信号。
+   *  - 返回 previous（id → 旧 updatedAt），供导入时把同 id 的时间抬到比本地新 1ms，
+   *    否则客户端 LWW 判定「本地更新」而拒绝采纳导入内容。
+   */
+  /**
+   * 清空该用户全部会话（含回收站）与同步流水。
+   *
+   * 两种模式：
+   *  - 默认（保留墓碑）：只为「不在 keepIds 里」的 id 写 changes.deleted=1，让客户端能同步删除。
+   *  - purgeAll（导入前彻底清空）：连墓碑一起删，changes 表归零，像全新库一样重新导入。
+   *    用户明确要求「导入前把旧数据、回收站、墓碑全清掉」，导入走这一支。
+   */
+  clearUserSessions(userId, options = {}) {
+    const keep = options.keepIds instanceof Set ? options.keepIds : null
+    const purgeAll = options.purgeAll === true
+    return this.#write(() => {
+      const rows = this.#stmt('SELECT id, rev, updated_at FROM sessions WHERE user_id = ?').all(userId)
+      const files = this.#stmt('SELECT COUNT(*) n FROM app_files WHERE user_id = ?').get(userId).n
+      const changesBefore = this.#stmt('SELECT COUNT(*) n FROM changes WHERE user_id = ?').get(userId).n
+      const at = now()
+      const previous = new Map()
+      let tombstones = 0
+      const tomb = this.#stmt(
+        'INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 1, ?)'
+      )
+      for (const row of rows) {
+        previous.set(row.id, Number(row.updated_at) || 0)
+        if (purgeAll || (keep && keep.has(row.id))) continue
+        tomb.run(userId, row.id, Number(row.rev) + 1, row.updated_at, at)
+        tombstones += 1
+      }
+      // purgeAll 连墓碑一起清；否则只删非墓碑的旧流水
+      if (purgeAll) this.#stmt('DELETE FROM changes WHERE user_id = ?').run(userId)
+      else this.#stmt('DELETE FROM changes WHERE user_id = ? AND deleted = 0').run(userId)
+      this.#stmt('DELETE FROM app_file_refs WHERE user_id = ?').run(userId)
+      this.#stmt('DELETE FROM app_files WHERE user_id = ?').run(userId)
+      this.#stmt('DELETE FROM sessions WHERE user_id = ?').run(userId)
+      return { sessions: rows.length, files, changes: changesBefore, tombstones, previous }
+    })
+  }
+
+  /** 会话重命名 / 置顶（只改元数据，不动 rev 与同步流水） */
+  patchSessionMeta(userId, id, patch) {
+    const sets = []
+    const args = []
+    if (patch && Object.prototype.hasOwnProperty.call(patch, 'title')) {
+      sets.push('title = ?')
+      args.push(String(patch.title ?? '').slice(0, 255))
+    }
+    if (patch && Object.prototype.hasOwnProperty.call(patch, 'pinned')) {
+      sets.push('pinned = ?')
+      args.push(patch.pinned ? 1 : 0)
+    }
+    if (!sets.length) return 0
+    args.push(userId, id)
+    return this.#stmt(`UPDATE sessions SET ${sets.join(', ')} WHERE user_id = ? AND id = ?`).run(...args).changes
+  }
+
+  /** 仍被 app_files 引用的 sha256 集合；用于安全清理孤儿 blob */
+  allReferencedShas() {
+    return new Set(this.#stmt('SELECT DISTINCT sha256 FROM app_files').all().map((r) => r.sha256))
+  }
+
+  /** 搜索用：按更新时间倒序取会话（含 payload，由调用方解压匹配） */
+  sessionsForSearch(userId, max = 800) {
+    const limit = Math.min(5000, Math.max(1, Number(max) || 800))
+    return this.#stmt(
+      `SELECT id, title, updated_at, payload, encoding, size
+       FROM sessions WHERE user_id = ? AND deleted = 0
+       ORDER BY updated_at DESC LIMIT ?`
+    ).all(userId, limit)
+  }
+
+  /** 索引同步：只给摘要，不含 payload；一次返回全部，不分页 */
+  listSessionIndex(userId) {
+    // 置顶优先，其次按内容更新时间倒序；两条都走索引，1471 条也在毫秒级
+    return this.#stmt(
+      `SELECT id, title, rev, updated_at, deleted, size, pinned
+       FROM sessions WHERE user_id = ?
+       ORDER BY pinned DESC, updated_at DESC`
+    ).all(userId)
+  }
+
+  purgeTrash(userId) {
+    return this.#write(() => {
+      const rows = this.#stmt('SELECT id FROM sessions WHERE user_id = ? AND deleted = 1 AND deleted_at > 0').all(userId)
+      for (const row of rows) {
+        this.#stmt('DELETE FROM sessions WHERE user_id = ? AND id = ?').run(userId, row.id)
+        // 不删 changes：客户端靠已有的 deleted=1 墓碑同步本地删除
+      }
+      return rows.length
+    })
+  }
+
+  /** 清理超过保留期的回收站内容；由维护任务调用 */
+  pruneTrash(beforeMs) {
+    const rows = this.#stmt(
+      'SELECT user_id, id FROM sessions WHERE deleted = 1 AND deleted_at > 0 AND deleted_at < ?'
+    ).all(Number(beforeMs) || 0)
+    if (!rows.length) return 0
+    this.#write(() => {
+      for (const row of rows) {
+        this.#stmt('DELETE FROM sessions WHERE user_id = ? AND id = ?').run(row.user_id, row.id)
+        this.#stmt('DELETE FROM changes WHERE user_id = ? AND session_id = ?').run(row.user_id, row.id)
+      }
+    })
+    return rows.length
+  }
+
+  changesSince(userId, since = 0, limit = config.limits.changesPage) {
+    const rows = this.#stmt(
+      `SELECT seq, session_id, rev, updated_at, deleted FROM changes
+       WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT ?`
+    ).all(userId, Math.max(0, Number(since) || 0), Math.min(2000, Math.max(1, limit)))
+    return rows
+  }
+
+  cursorOf(userId) {
+    return this.#stmt('SELECT COALESCE(MAX(seq), 0) AS seq FROM changes WHERE user_id = ?').get(userId).seq
+  }
+
+  /**
+   * 单条 upsert；调用方保证事务边界。
+   *
+   * 语义（本次改动的重点）：
+   *  - 同一个 rev 才允许写入；rev 落后说明别的设备已经改过，返回 conflict 让客户端先合并；
+   *  - 删除不丢数据：payload 原样保留并打 deleted_at，进入回收站，可在保留期内恢复；
+   *  - 以最新为准：拒绝「更旧的 updatedAt 覆盖更新的服务端内容」，返回 current 供客户端采纳。
+   */
+  #upsert(userId, id, { baseRev, updatedAt, deleted, payload }) {
+    const current = this.getSession(userId, id)
+    const currentRev = current ? current.rev : 0
+    const at = clampTime(updatedAt)
+    // 服务端更新时间更晚，且客户端没有基于最新 rev：交还给客户端，避免旧数据覆盖新数据
+    if (current && Number(baseRev) !== currentRev) {
+      return { conflict: true, current }
+    }
+    if (current && at < Number(current.updated_at) && !deleted) {
+      return { conflict: true, current }
+    }
+    const rev = currentRev + 1
+    if (deleted) {
+      // 软删除：保留原有 payload，只标记；供回收站恢复
+      this.#stmt(
+        `INSERT INTO sessions (user_id, id, rev, updated_at, deleted, deleted_at, payload, size, encoding)
+         VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)
+         ON CONFLICT(user_id, id) DO UPDATE SET
+           rev = excluded.rev, updated_at = excluded.updated_at,
+           deleted = 1, deleted_at = excluded.deleted_at`
+      ).run(userId, id, rev, at, now(), null, current?.size ?? 0, current?.encoding ?? '')
+      this.#stmt(
+        'INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 1, ?)'
+      ).run(userId, id, rev, at, now())
+      return { conflict: false, rev, updatedAt: at, deleted: true }
+    }
+    const encoded = this.#encode(payload)
+    const title = typeof payload?.title === 'string' ? payload.title.slice(0, 255) : ''
+    this.#stmt(
+      `INSERT INTO sessions (user_id, id, rev, updated_at, deleted, deleted_at, title, payload, size, encoding)
+       VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
+       ON CONFLICT(user_id, id) DO UPDATE SET
+         rev = excluded.rev, updated_at = excluded.updated_at,
+         deleted = 0, deleted_at = 0, title = excluded.title,
+         payload = excluded.payload, size = excluded.size, encoding = excluded.encoding`
+    ).run(userId, id, rev, at, title, encoded.blob, encoded.size, encoded.encoding)
+    this.#stmt(
+      'INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 0, ?)'
+    ).run(userId, id, rev, at, now())
+    return { conflict: false, rev, updatedAt: at }
+  }
+
+  /**
+   * 单会话写入。
+   * origin = 发起写入的 token id；SSE 端据此跳过发送方自己，只通知其他设备。
+   */
+  upsertSession(userId, id, item, origin = '') {
+    return this.#write(() => {
+      const result = this.#upsert(userId, id, item)
+      // 冲突时没有真正写入，不推送
+      if (!result?.conflict) {
+        this.#emitChange({
+          userId,
+          sessionId: id,
+          rev: result.rev,
+          updatedAt: result.updatedAt,
+          deleted: Boolean(result.deleted),
+          origin,
+        })
+      }
+      return result
+    })
+  }
+
+  /**
+   * 服务端抄写写入：不校验 baseRev（服务端是权威来源），
+   * 直接以当前 rev+1 覆盖，并广播变更让各设备下次同步时拉取。
+   */
+  /**
+   * 服务端直接落库（对话抄写、归档导入）。
+   * origin = 发起这次写入的 token id，用于让 SSE 跳过「发送方自己」。
+   */
+  upsertSessionFromServer(userId, id, payload, origin = '') {
+    return this.#write(() => {
+      const current = this.getSession(userId, id)
+      const rev = (current?.rev ?? 0) + 1
+      const wroteAt = now()
+      // 对外暴露的 updatedAt 用**内容时间**（payload.updatedAt），不是落库时间。
+      // 否则导入的历史会话全变成「今天」，客户端侧边栏分组也跟着错。
+      const contentAt = Number(payload?.updatedAt)
+      const updatedAt = Number.isFinite(contentAt) && contentAt > 0 ? contentAt : wroteAt
+      const encoded = this.#encode(payload)
+      const title = typeof payload?.title === 'string' ? payload.title.slice(0, 255) : ''
+      this.#stmt(
+        `INSERT INTO sessions (user_id, id, rev, updated_at, deleted, deleted_at, title, payload, size, encoding)
+         VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
+         ON CONFLICT(user_id, id) DO UPDATE SET
+           rev = excluded.rev, updated_at = excluded.updated_at,
+           deleted = 0, deleted_at = 0, title = excluded.title,
+           payload = excluded.payload, size = excluded.size, encoding = excluded.encoding`
+      ).run(userId, id, rev, updatedAt, title, encoded.blob, encoded.size, encoded.encoding)
+      // changes.at 保留写入时间，清理逻辑按它算；updated_at 才是内容时间
+      this.#stmt(
+        'INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 0, ?)'
+      ).run(userId, id, rev, updatedAt, wroteAt)
+      // 事务已提交（#write 包裹），可以安全推送：其他设备据此增量拉取
+      this.#emitChange({ userId, sessionId: id, rev, updatedAt, deleted: false, origin })
+      return { rev, updatedAt }
+    })
+  }
+
+  /** 批量推送：整批一个事务，比逐条 BEGIN/COMMIT 快一个数量级；origin 同 upsertSession */
+  batchUpsert(userId, items, origin = '') {
+    return this.#write(() => {
+      const results = []
+      for (const item of items.slice(0, config.limits.batch)) {
+        if (!item || typeof item.id !== 'string' || !item.id) {
+          results.push({ id: null, ok: false, error: 'invalid item' })
+          continue
+        }
+        const result = this.#upsert(userId, item.id, {
+          baseRev: Number(item.baseRev ?? 0),
+          updatedAt: item.updatedAt,
+          deleted: Boolean(item.deleted),
+          payload: item.deleted ? null : (item.payload ?? null),
+        })
+        results.push(
+          result.conflict
+            ? {
+                id: item.id,
+                ok: false,
+                error: 'conflict',
+                current: result.current ? this.sessionPayload(result.current) : null,
+              }
+            : { id: item.id, ok: true, rev: result.rev, updatedAt: result.updatedAt }
+        )
+        if (!result.conflict) {
+          this.#emitChange({
+            userId,
+            sessionId: item.id,
+            rev: result.rev,
+            updatedAt: result.updatedAt,
+            deleted: Boolean(item.deleted),
+            origin,
+          })
+        }
+      }
+      return { cursor: this.cursorOf(userId), results }
+    })
+  }
+
+  /**
+   * 聊天数据占用统计（storage-accounting-v1）。
+   * 注意 sessions.size 存的是**原始 JSON 字节**（#encode 里 size = json.length），
+   * 即使 payload 被 gzip 压缩，size 仍是压缩前的长度——这是历史设计，此处如实返回。
+   * 回收站单列，不并入有效数据。
+   */
+  chatStorageStats(userId = null) {
+    const where = userId ? 'WHERE user_id = ? AND ' : 'WHERE '
+    const args = userId ? [userId] : []
+    const live = this.#stmt(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM sessions ${where}deleted = 0`
+    ).get(...args)
+    const trash = this.#stmt(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM sessions ${where}deleted = 1`
+    ).get(...args)
+    const changes = userId
+      ? this.#stmt('SELECT COUNT(*) AS n FROM changes WHERE user_id = ?').get(userId).n
+      : this.#stmt('SELECT COUNT(*) AS n FROM changes').get().n
+    const files = userId
+      ? this.#stmt('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM app_files WHERE user_id = ? AND deleted = 0').get(userId)
+      : this.#stmt('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM app_files WHERE deleted = 0').get()
+    let databaseBytes = 0
+    try { databaseBytes = statSync(config.dbFile).size } catch { /* ignore */ }
+    return {
+      sessions: live.n,
+      payloadBytes: live.bytes,
+      trashSessions: trash.n,
+      trashBytes: trash.bytes,
+      changes,
+      databaseBytes,
+      fileRecords: files.n,
+      logicalBytes: files.bytes,
+    }
+  }
+
+  /**
+   * 附件原件占用统计（物理文件，权威值）。
+   * blobs 内容寻址：文件名即 sha256，同一原件只存一份，所以按物理文件累加。
+   * logicalBytes 单独保留 app_files.size 累加，仅作说明，不进合计。
+   */
+  blobStorageStats() {
+    let files = 0
+    let bytes = 0
+    const walk = (dir) => {
+      let entries
+      try {
+        entries = readdirSync(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) {
+          walk(full)
+          continue
+        }
+        try {
+          files += 1
+          bytes += statSync(full).size
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    walk(path.join(config.files.dir, 'blobs'))
+    return { physicalFiles: files, physicalBytes: bytes }
+  }
+
+  /** 导入临时包占用（正常应为 0，进程被强杀会残留） */
+  tmpStorageStats() {
+    let files = 0
+    let bytes = 0
+    try {
+      for (const name of readdirSync(path.join(config.files.dir, 'tmp'))) {
+        try {
+          const st = statSync(path.join(config.files.dir, 'tmp', name))
+          if (!st.isFile()) continue
+          files += 1
+          bytes += st.size
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    return { files, bytes }
+  }
+
+  /** 备份副本占用统计（不并入 totalLive） */
+  backupStorageStats() {
+    let dbFiles = 0
+    let dbBytes = 0
+    try {
+      for (const name of readdirSync(config.backup.dir)) {
+        if (!/^backup-.*\.db$/.test(name)) continue
+        try {
+          dbFiles += 1
+          dbBytes += statSync(path.join(config.backup.dir, name)).size
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    const blobs = this.blobBackupInfo()
+    return { dbFiles, dbBytes, blobFiles: blobs.files, blobBytes: blobs.bytes }
+  }
+
+  stats(userId) {
+    const live = this.#stmt(
+      'SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM sessions WHERE user_id = ? AND deleted = 0'
+    ).get(userId)
+    const deleted = this.#stmt(
+      'SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND deleted = 1'
+    ).get(userId).n
+    return { sessions: live.n, bytes: live.bytes, deleted, cursor: this.cursorOf(userId) }
+  }
+
+  ackCursor(userId, deviceId, cursor) {
+    this.#stmt(
+      `INSERT INTO cursors (user_id, device_id, cursor, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id, device_id) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at`
+    ).run(userId, String(deviceId).slice(0, 80), Math.max(0, Number(cursor) || 0), now())
+  }
+
+  minCursor(userId) {
+    const row = this.#stmt('SELECT MIN(cursor) AS v FROM cursors WHERE user_id = ?').get(userId)
+    return row?.v ?? null
+  }
+
+  /** 清理过期变更；按「每个用户自己的最小游标」判断，避免 A 的进度删掉 B 的数据 */
+  pruneChanges(beforeMs) {
+    const deleted = this.#stmt(
+      `DELETE FROM changes
+       WHERE at < ?
+         AND EXISTS (SELECT 1 FROM cursors c WHERE c.user_id = changes.user_id)
+         AND seq <= (
+           SELECT MIN(cursor) FROM cursors c WHERE c.user_id = changes.user_id
+         )`
+    ).run(Number(beforeMs) || 0).changes
+    return deleted
+  }
+
+  /* ------------------------------------------------------------ 调用流水 */
+
+  recordCall(userId, { method, path, profile, status, ms, stream, dshId, bytes, service, model, tokensIn, tokensOut, units, unitKind }) {
+    this.#stmt(
+      `INSERT INTO calls
+       (user_id, at, method, path, profile, status, ms, stream, dsh_id, bytes, service, model, tokens_in, tokens_out, units, unit_kind)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      userId,
+      now(),
+      String(method ?? 'GET').slice(0, 16),
+      String(path ?? '').slice(0, 200),
+      String(profile ?? '').slice(0, 80),
+      Number(status) || 0,
+      Math.max(0, Math.round(Number(ms) || 0)),
+      stream ? 1 : 0,
+      String(dshId ?? '').slice(0, 40),
+      Math.max(0, Math.round(Number(bytes) || 0)),
+      String(service ?? '').slice(0, 32),
+      String(model ?? '').slice(0, 64),
+      Math.max(0, Math.round(Number(tokensIn) || 0)),
+      Math.max(0, Math.round(Number(tokensOut) || 0)),
+      Math.max(0, Math.round(Number(units) || 0)),
+      String(unitKind ?? '').slice(0, 16)
+    )
+  }
+
+  recentCalls(userId, limit = 50) {
+    return this.#stmt(
+      `SELECT id, at, method, path, profile, status, ms, stream, dsh_id, bytes,
+              service, model, tokens_in, tokens_out, units, unit_kind
+       FROM calls WHERE user_id = ? ORDER BY id DESC LIMIT ?`
+    ).all(userId, Math.min(5000, Math.max(1, Number(limit) || 50)))
+  }
+
+  /** 日志导出：不带截断上限，按时间正序 */
+  exportCalls(userId, since = 0, until = 0) {
+    return this.#stmt(
+      `SELECT at, method, path, status, service, model, ms, stream,
+              tokens_in, tokens_out, units, unit_kind, profile, dsh_id, bytes
+       FROM calls WHERE user_id = ? AND at >= ? AND (? = 0 OR at <= ?)
+       ORDER BY at ASC`
+    ).all(userId, Number(since) || 0, Number(until) || 0, Number(until) || 0)
+  }
+
+  exportAudit(since = 0, until = 0) {
+    return this.#stmt(
+      `SELECT at, user_id, action, target, detail, ip
+       FROM audit WHERE at >= ? AND (? = 0 OR at <= ?) ORDER BY at ASC`
+    ).all(Number(since) || 0, Number(until) || 0, Number(until) || 0)
+  }
+
+  /**
+   * 用量时序：按服务分桶聚合，供概览图表使用。
+   * 只统计成功调用（2xx/3xx），避免把 401/502 的失败请求算成用量。
+   */
+  usageSeries(userId, { since, bucketMs, buckets }) {
+    const from = Math.max(0, Math.floor(Number(since) || 0))
+    const step = Math.max(60_000, Math.floor(Number(bucketMs) || 3_600_000))
+    const count = Math.max(1, Math.min(720, Math.floor(Number(buckets) || 24)))
+    const rows = this.#stmt(
+      `SELECT service, model,
+              CAST((at - ?) / ? AS INTEGER) AS bucket,
+              COUNT(*) AS requests,
+              SUM(tokens_in) AS tokens_in,
+              SUM(tokens_out) AS tokens_out,
+              SUM(units) AS units,
+              MAX(unit_kind) AS unit_kind
+       FROM calls
+       WHERE user_id = ? AND at >= ? AND status >= 200 AND status < 400
+       GROUP BY service, model, bucket
+       ORDER BY bucket`
+    ).all(from, step, userId, from)
+
+    const services = new Map()
+    for (const row of rows) {
+      const service = row.service || 'other'
+      if (row.bucket < 0 || row.bucket >= count) continue
+      let item = services.get(service)
+      if (!item) {
+        item = {
+          service,
+          models: new Set(),
+          unitKind: row.unit_kind || '',
+          requests: new Array(count).fill(0),
+          tokens: new Array(count).fill(0),
+          units: new Array(count).fill(0),
+        }
+        services.set(service, item)
+      }
+      item.models.add(row.model || '')
+      if (row.unit_kind) item.unitKind = row.unit_kind
+      item.requests[row.bucket] += row.requests ?? 0
+      item.tokens[row.bucket] += (row.tokens_in ?? 0) + (row.tokens_out ?? 0)
+      item.units[row.bucket] += row.units ?? 0
+    }
+
+    return [...services.values()]
+      .map((item) => ({
+        service: item.service,
+        models: [...item.models].filter(Boolean),
+        unitKind: item.unitKind,
+        requests: item.requests,
+        tokens: item.tokens,
+        units: item.units,
+        totalRequests: item.requests.reduce((a, b) => a + b, 0),
+        totalTokens: item.tokens.reduce((a, b) => a + b, 0),
+        totalUnits: item.units.reduce((a, b) => a + b, 0),
+      }))
+      .sort((a, b) => b.totalRequests - a.totalRequests)
+  }
+
+  callStats(userId, days = 7) {
+    const span = Math.min(365, Math.max(1, Number(days) || 7))
+    const dayMs = 86400_000
+    const base = new Date()
+    base.setHours(0, 0, 0, 0)
+    const since = base.getTime() - (span - 1) * dayMs
+
+    const total = this.#stmt('SELECT COUNT(*) AS n FROM calls WHERE user_id = ?').get(userId).n
+    const today = this.#stmt(
+      `SELECT COUNT(*) AS n FROM calls
+       WHERE user_id = ? AND date(at / 1000, 'unixepoch', 'localtime') = date('now', 'localtime')`
+    ).get(userId).n
+    const avgMs = Math.round(
+      this.#stmt('SELECT COALESCE(AVG(ms), 0) AS v FROM calls WHERE user_id = ? AND at >= ?').get(userId, since).v
+    )
+    const byPath = this.#stmt(
+      `SELECT path, COUNT(*) AS count FROM calls WHERE user_id = ? AND at >= ?
+       GROUP BY path ORDER BY count DESC, path LIMIT 10`
+    ).all(userId, since)
+    const rows = this.#stmt(
+      `SELECT date(at / 1000, 'unixepoch', 'localtime') AS day, COUNT(*) AS count
+       FROM calls WHERE user_id = ? AND at >= ? GROUP BY day`
+    ).all(userId, since)
+    const counts = new Map(rows.map((row) => [row.day, row.count]))
+    const daily = []
+    for (let i = span - 1; i >= 0; i -= 1) {
+      const d = new Date(base.getTime() - i * dayMs)
+      const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      daily.push({ day, count: counts.get(day) ?? 0 })
+    }
+    return { total, today, avgMs, byPath, daily }
+  }
+
+  pruneCalls(beforeMs) {
+    return this.#stmt('DELETE FROM calls WHERE at < ?').run(Number(beforeMs) || 0).changes
+  }
+
+  /* ------------------------------------------------------------ 审计与运维 */
+
+  audit(userId, action, target = '', detail = '', ip = '') {
+    try {
+      this.#stmt(
+        'INSERT INTO audit (at, user_id, action, target, detail, ip) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run(now(), String(userId ?? ''), String(action), String(target).slice(0, 200), String(detail).slice(0, 500), String(ip))
+    } catch {
+      // 审计失败不能影响主流程
+    }
+  }
+
+  listAudit(limit = 100) {
+    return this.#stmt(
+      'SELECT id, at, user_id, action, target, detail, ip FROM audit ORDER BY id DESC LIMIT ?'
+    ).all(Math.min(500, Math.max(1, Number(limit) || 100)))
+  }
+
+  integrityCheck() {
+    return this.#db.prepare('PRAGMA integrity_check').get()
+  }
+
+  optimize() {
+    this.#db.exec('PRAGMA optimize;')
+  }
+
+  checkpoint() {
+    return this.#db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()
+  }
+
+  /* ------------------------------------------------------------ 备份管理 */
+
+  backupDir() {
+    return config.backup.dir
+  }
+
+  ensureBackupDir() {
+    mkdirSync(config.backup.dir, { recursive: true })
+  }
+
+  #backupPath(name) {
+    const fileName = String(name ?? '')
+    if (!/^[A-Za-z0-9._-]{1,120}\.db$/.test(fileName)) {
+      throw Object.assign(new Error('备份文件名不合法'), { status: 400 })
+    }
+    const resolved = path.resolve(config.backup.dir, fileName)
+    if (!resolved.startsWith(path.resolve(config.backup.dir) + path.sep)) {
+      throw Object.assign(new Error('备份路径越界'), { status: 400 })
+    }
+    return resolved
+  }
+
+  /** VACUUM INTO 生成一致性快照；不传名字就按时间自动命名 */
+  backup(name) {
+    this.ensureBackupDir()
+    const fileName = name
+      ? String(name)
+      : `backup-${new Date().toISOString().replace(/[:.]/g, '-')}.db`
+    const resolved = this.#backupPath(fileName)
+    this.#db.exec(`VACUUM INTO '${resolved.replace(/'/g, "''")}'`)
+    const stat = statSync(resolved)
+    return { name: path.basename(resolved), path: resolved, size: stat.size, createdAt: stat.mtimeMs }
+  }
+
+  /**
+   * 附件原件备份。
+   *
+   * blobs 是内容寻址存储（文件名就是 sha256，只增不改），所以**不需要每次全量多份**：
+   * 只要把它们增量镜像到 backups/blobs 一份，任何一份 db 备份都能配上当前的附件集。
+   * 之前备份只有 relay.db（十几 MB），换机恢复会丢掉全部图片，这里补上。
+   */
+  backupBlobs() {
+    if (!config.files.enabled) return { total: 0, bytes: 0, copied: 0, skipped: 0 }
+    const srcRoot = path.join(config.files.dir, 'blobs')
+    const dstRoot = path.join(config.backup.dir, 'blobs')
+    let total = 0
+    let bytes = 0
+    let copied = 0
+    let skipped = 0
+    const walk = (dir, rel) => {
+      let entries
+      try {
+        entries = readdirSync(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const entry of entries) {
+        const relPath = rel ? path.join(rel, entry.name) : entry.name
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) {
+          walk(full, relPath)
+          continue
+        }
+        total += 1
+        const dst = path.join(dstRoot, relPath)
+        try {
+          // 内容寻址：目标已存在即可认为一致，不重复复制
+          statSync(dst)
+          skipped += 1
+          bytes += statSync(full).size
+          continue
+        } catch {
+          /* 目标不存在，继续复制 */
+        }
+        try {
+          mkdirSync(path.dirname(dst), { recursive: true })
+          copyFileSync(full, dst)
+          bytes += statSync(dst).size
+          copied += 1
+        } catch {
+          /* 单个文件失败不阻断整体备份 */
+        }
+      }
+    }
+    walk(srcRoot, '')
+    return { total, bytes, copied, skipped }
+  }
+
+  /** 附件备份统计（WebUI 备份界面显示用） */
+  blobBackupInfo() {
+    const root = path.join(config.backup.dir, 'blobs')
+    let total = 0
+    let bytes = 0
+    const walk = (dir) => {
+      let entries
+      try {
+        entries = readdirSync(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) {
+          walk(full)
+          continue
+        }
+        try {
+          total += 1
+          bytes += statSync(full).size
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    walk(root)
+    return { files: total, bytes }
+  }
+
+  listBackups() {
+    this.ensureBackupDir()
+    return readdirSync(config.backup.dir)
+      .filter((name) => name.startsWith('backup-') && /^[A-Za-z0-9._-]{1,120}\.db$/.test(name))
+      .map((name) => {
+        const file = path.join(config.backup.dir, name)
+        try {
+          const stat = statSync(file)
+          return { name, size: stat.size, createdAt: stat.mtimeMs }
+        } catch {
+          // 文件可能在列目录与 stat 之间被删掉
+          return null
+        }
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.createdAt - a.createdAt)
+  }
+
+  backupFile(name) {
+    const resolved = this.#backupPath(name)
+    let stat
+    try {
+      stat = statSync(resolved)
+    } catch {
+      throw Object.assign(new Error('备份不存在'), { status: 404 })
+    }
+    if (!stat.isFile()) throw Object.assign(new Error('备份不存在'), { status: 404 })
+    return { name: path.basename(resolved), path: resolved, size: stat.size, createdAt: stat.mtimeMs }
+  }
+
+  deleteBackup(name) {
+    const resolved = this.#backupPath(name)
+    try {
+      unlinkSync(resolved)
+    } catch {
+      throw Object.assign(new Error('备份不存在'), { status: 404 })
+    }
+    return true
+  }
+
+  /** 只读打开备份做 integrity_check，不会改动备份文件 */
+  verifyBackup(name) {
+    const { path: file } = this.backupFile(name)
+    const db = new DatabaseSync(file, { readOnly: true })
+    try {
+      const row = db.prepare('PRAGMA integrity_check').get()
+      return row?.integrity_check ?? 'unknown'
+    } finally {
+      db.close()
+    }
+  }
+
+  /** 只保留最新 keep 份，返回被删掉的文件名 */
+  pruneBackups(keep = config.backup.keep) {
+    const limit = Math.max(1, Number(keep) || 1)
+    const doomed = this.listBackups().slice(limit)
+    for (const item of doomed) {
+      try {
+        unlinkSync(path.join(config.backup.dir, item.name))
+      } catch {
+        /* 单个删除失败不影响其它 */
+      }
+    }
+    return doomed.map((item) => item.name)
+  }
+}
