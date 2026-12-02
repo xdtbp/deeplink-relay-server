@@ -27,21 +27,35 @@ const failure = (message, status = 0, code = '') => Object.assign(new Error(mess
 /** 统一请求官方 API：解包 data.biz_data，非 0 业务码转成可读错误 */
 const call = async (token, path, { timeoutMs = config.dsweb.timeoutMs } = {}) => {
   let res
-  try {
-    res = await fetch(`${config.dsweb.base}${path}`, {
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: 'application/json',
-        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) relay-server',
-      },
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-  } catch (error) {
-    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
-      throw failure('连接 DeepSeek 超时，请检查服务器网络', 0, 'timeout')
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      res = await fetch(`${config.dsweb.base}${path}`, {
+        headers: {
+          authorization: `Bearer ${token}`,
+          accept: 'application/json',
+          'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) relay-server',
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+    } catch (error) {
+      if (attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)))
+        continue
+      }
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+        throw failure('连接 DeepSeek 超时，请检查服务器网络', 0, 'timeout')
+      }
+      throw failure(`连接 DeepSeek 失败：${error.message}`, 0, 'network')
     }
-    throw failure(`连接 DeepSeek 失败：${error.message}`, 0, 'network')
+    // 官方限流 / 网关抖动：退避重试；401/403 立即失败
+    if ((res.status === 429 || res.status >= 500) && attempt < 2) {
+      const retryAfter = Number(res.headers.get('retry-after') ?? 0)
+      await new Promise((resolve) => setTimeout(resolve, retryAfter > 0 ? retryAfter * 1000 : 1000 * (attempt + 1)))
+      continue
+    }
+    break
   }
+  if (!res) throw failure('连接 DeepSeek 失败', 0, 'network')
   if (res.status === 401 || res.status === 403) {
     throw failure('令牌无效或已过期，请重新从浏览器复制 userToken', res.status, 'invalid_token')
   }
@@ -110,7 +124,8 @@ export const conversationToPayload = (detail) => {
   for (const item of chain) {
     const fragments = Array.isArray(item?.fragments) ? item.fragments : []
     const at = normalizeTime(item?.inserted_at) || undefined
-    if (item?.role === 'USER') {
+    const role = String(item?.role ?? '').toUpperCase()
+    if (role === 'USER') {
       const text = fragments.filter((f) => f?.type === 'REQUEST').map((f) => String(f.content ?? '')).join('\n')
       const files = []
       for (const fragment of fragments) {

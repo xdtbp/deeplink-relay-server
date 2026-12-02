@@ -1332,6 +1332,8 @@ await relayFetch(server, '/api/v1/sync/ack', {
 
 ## 13. 版本与变更
 
+- `v2.9.1`：官方拉取增加 429/5xx 退避重试；角色大小写归一（兼容 `user`/`USER`）；导出包路径对非法字符做净化。
+
 - `v2.9.0`：新增**官方聊天记录**——「数据同步 → 官方聊天记录」粘贴浏览器 `userToken` 连接 DeepSeek 网页版，列出远端会话并按需拉取（全部/选中），`mode=merge` 时同 id 会话按时间合并本地与官方消息（同角色同刻同文本去重、重新编号成线性链），`mode=new` 只导本地没有的；令牌 AES-GCM 加密落库、只读官方账号。新增 `GET /api/v1/export/deepseek.zip`：流式导出官方 format v3（manifest/索引/会话/附件原件），可直接导入官方客户端；新增 0 依赖流式 ZIP 写入器。DB v9 新增 `ds_web_tokens` 表。官方接口只返回附件元数据，拉取的附件标 `archived:false`，原件仍需官方导出包或本服务导出包。
 - `v2.8.0`：新增**批量导出** `GET /api/v1/sync/export`——按会话 id 游标分页，一页默认 50 条完整 payload，附件票据直接写进 `messages[].files[].url`，支持 `format=ndjson` 流式 gzip；实测 1509 条会话 31 页、服务端解码 440ms（原方案 1475 次请求）。新增 `POST /api/v1/files/tickets` 批量签票（一次 500 个）；`GET /api/v1/files/originals` 支持 `limit`（默认 100、最大 5000），修复附件超过 100 个时列表不全。
 - `v2.7.1`：**修复搜索漏结果**。正文提取从「content + blocks[].text」扩展到思考过程（`message.thinking` / `thinking` 块）、联网搜索的查询词/来源标题/摘要、嵌套工具结果、附件文件名——实测同一个词命中数最多差 3 倍；查询词改为按空白切分、全部命中（AND），`发票 报销` 这类多词查询不再要求连续短语；去掉 `sessionsForSearch` 隐式 5000 条上限（此前接口声称扫全部，实际只扫最近 5000），`truncated` 改为「库中还有更老的没扫到」；解压文本按 `id:rev` 缓存（上限 2400 万字符），重复搜索从约 700ms 降到约 130ms。新增 `RELAY_SEARCH_MAX_SCAN` / `RELAY_SEARCH_CACHE_CHARS`，测试 `npm run test:search`。

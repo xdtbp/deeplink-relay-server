@@ -1068,7 +1068,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
               <div id="dsLogin">
                 <label for="dsToken">userToken</label>
                 <textarea id="dsToken" rows="3" placeholder="粘贴 chat.deepseek.com 的 userToken" style="width:100%;font-family:var(--mono,monospace);font-size:12px"></textarea>
-                <div class="hint">获取方式：登录 chat.deepseek.com → F12 → Application → Local Storage → <span class="code" style="display:inline;padding:1px 4px">userToken</span> → 复制 value（整段 JSON 也可以）。令牌只加密保存在本机，不会回显。</div>
+                <div class="hint">获取方式：登录 chat.deepseek.com → F12 → Console 执行 <span class="code" style="display:inline;padding:1px 4px">copy(JSON.parse(localStorage.userToken).value)</span> → 粘贴到这里。令牌只加密保存在本机，不会回显。</div>
                 <div class="row" style="margin-top:10px"><button id="dsConnect">连接账号</button></div>
               </div>
             </div>

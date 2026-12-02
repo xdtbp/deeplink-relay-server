@@ -134,6 +134,7 @@ const toDeepSeekMessage = (message, id, parentId, fallbackAt) => {
 /** 构造单条会话的官方 JSON + 需要落进 zip 的附件清单 */
 export const buildDeepSeekSession = (payload, metaById) => {
   const messages = Array.isArray(payload?.messages) ? payload.messages : []
+  const sessionKey = safeName(payload?.id || 'session')
   const baseAt = Number(payload?.createdAt) || Date.now()
   const assets = []
   const out = []
@@ -144,7 +145,7 @@ export const buildDeepSeekSession = (payload, metaById) => {
     for (const file of result.assets) {
       const meta = metaById.get(file._fileId)
       if (meta) {
-        const path = `chat_sessions/${payload.id}_files/${file._fileId}_${safeName(file.file_name)}`
+        const path = `chat_sessions/${sessionKey}_files/${file._fileId}_${safeName(file.file_name)}`
         file.export_path = path
         assets.push({ path, meta })
       }
@@ -239,7 +240,7 @@ export const handleDeepSeekExport = async (req, res, url, ctx, auth) => {
             }
           }
         }
-        await zip.addBuffer(`chat_sessions/${payload.id}.json`, JSON.stringify(built.session))
+        await zip.addBuffer(`chat_sessions/${safeName(payload.id)}.json`, JSON.stringify(built.session))
         indexRows.push({
           id: payload.id,
           title: built.session.title,
