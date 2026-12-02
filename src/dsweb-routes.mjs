@@ -121,7 +121,7 @@ const normalizeTitle = (value) =>
  * 拉取完整远端列表并与本地比对。
  * 远端列表按官方分页顺序（更新时间倒序），同一账号 60 秒内复用缓存。
  */
-const buildLibrary = async (ctx, account, { refresh = false, maxAgeMs = 60_000 } = {}) => {
+const buildLibrary = async (ctx, account, { refresh = false, maxAgeMs = 60_000, sinceMs = 0 } = {}) => {
   const key = `${account.userId}:${account.id}`
   const cached = LIBRARY.get(key)
   if (!refresh && cached && Date.now() - cached.at < maxAgeMs) return cached
@@ -129,12 +129,19 @@ const buildLibrary = async (ctx, account, { refresh = false, maxAgeMs = 60_000 }
   const remote = []
   const seen = new Set()
   let cursor = ''
+  // 定时增量同步只关心「上次之后有变化」的会话：翻到整页都是旧数据就停，
+  // 避免每 5 分钟把上千条会话的列表完整拉一遍（这正是触发官方风控的典型模式）。
+  let partial = false
   for (let page = 0; page < 500; page += 1) {
     const listed = await listRemoteSessions(account.token, cursor)
     for (const item of listed.sessions) {
       if (seen.has(item.id)) continue
       seen.add(item.id)
       remote.push(item)
+    }
+    if (sinceMs > 0 && listed.sessions.length && listed.sessions.every((item) => item.updatedAt <= sinceMs)) {
+      partial = true
+      break
     }
     if (!listed.hasMore || !listed.sessions.length) break
     if (listed.cursor === cursor) break
@@ -181,8 +188,10 @@ const buildLibrary = async (ctx, account, { refresh = false, maxAgeMs = 60_000 }
     items,
     total: items.length,
     syncable: items.filter((item) => item.syncable).length,
+    partial,
   }
-  LIBRARY.set(key, result)
+  // 部分列表不给 UI 缓存复用，避免「刷新列表」只看到一小截
+  if (!partial) LIBRARY.set(key, result)
   return result
 }
 
@@ -301,7 +310,8 @@ const runJob = async (job, ctx) => {
   try {
     if (job.scope === 'all' || job.scope === 'syncable') {
       job.phase = 'listing'
-      const library = await buildLibrary(ctx, { id: job.accountId, userId: user, token }, { refresh: true })
+      const sinceMs = job.scope === 'syncable' ? Number(store.getDsWebSchedule(job.accountId)?.last_sync_at) || 0 : 0
+      const library = await buildLibrary(ctx, { id: job.accountId, userId: user, token }, { refresh: true, sinceMs })
       job.items = itemsFromLibrary(library, job.scope)
       job.total = job.items.length
     }
