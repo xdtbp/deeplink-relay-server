@@ -1478,6 +1478,8 @@ await relayFetch(server, '/api/v1/sync/ack', {
 
 ## 13. 版本与变更
 
+- `v2.13.1`：修复联网搜索展示成 `[object Object]`——官方 `queries` / 结果字段有时是对象或数组，抽取与前端渲染都改为安全文本；移除「聊天默认走 DS 网页账号」开关，聊天严格按「已配置的上游」顺序调用（`defaultUpstream` 也改为纯优先级排序，不再让 `is_default` 插队）。
+
 - `v2.13.0`：**DS 账号升级为特殊上游**——每个网页账号自动同步成 `kind=dsweb` 的上游（优先级 50、可改名/启停/排序），聊天按上游顺序调用，命中限额/令牌失效/网关错误自动切下一个账号（DB v12 增加 `limited_until`/`limited_reason`）；非聊天路径调用 dsweb 上游直接 400，保证「聊天 + 文件解析 + 网页搜索」不被拆开。对话结束后自动探一次限额（对应「刷新页面就能看到」）。「登录 DS 账号」页新增风险提示与免责声明、账号改名、解除限额；异步拉取默认间隔改为 120 秒。
 
 - `v2.12.0`：**官方聊天记录多账号化 + 附件原件下载**。DS 网页账号改由「上游接口 → 登录 DS 账号」统一管理（可多个、可设默认、可删除），「数据同步」只负责选账号；每个账号独立定时拉取。拉取时按 `signed_path` 从 `files.deepseek.com/api` 下载图片（`ty=p`）与文件（`ty=r`）写入本地归档，`app_files.remote_id` 去重，重复拉取不再重复下载——官方拉取的会话因此也能被批量导出 / 官方格式导出带上附件。新增 `GET/POST /api/v1/dsweb/accounts`、`PUT/DELETE /api/v1/dsweb/accounts/:id`、`/accounts/:id/schedule`、`/api/v1/dsweb/async`（异步拉取，只影响第一次拉取）、`/pull/:jobId/cancel`。聊天记录里的图片附件改为只显示缩略图，其它文件显示截断文件名 + 下载按钮。设置页新增「高级」分组（搜索扫描上限、官方拉取并发/间隔、聊天默认走网页账号）与「恢复默认」。DB v11 新增 `ds_web_accounts` / `ds_web_prefs`，`app_files.remote_id`。

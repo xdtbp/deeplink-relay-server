@@ -823,7 +823,7 @@ export class Store {
   defaultUpstream() {
     const rows = this.#stmt(
       `SELECT * FROM upstreams WHERE enabled = 1
-       ORDER BY is_default DESC, priority ASC, created_at`
+       ORDER BY priority ASC, created_at ASC`
     ).all()
     if (!rows.length) return null
     // API 上游余额来自「刷新余额」后的缓存；未知余额不拦，避免误伤

@@ -107,14 +107,7 @@ export const SETTING_DEFS = [
     unit: '分钟',
     hint: '命中限额后暂停该账号这么久；期间的请求自动切到下一个 DS 账号',
   },
-  {
-    key: 'dswebDefaultChat',
-    label: '聊天默认走 DS 网页账号',
-    type: 'bool',
-    group: 'advanced',
-    fallback: () => true,
-    hint: '关闭后聊天走 API 上游；需要时可用请求头 x-relay-upstream: dsweb 指定',
-  },
+
 ]
 
 const DEF_BY_KEY = new Map(SETTING_DEFS.map((d) => [d.key, d]))

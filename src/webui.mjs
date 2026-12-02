@@ -1291,7 +1291,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
             <div class="card">
               <div class="card-head"><h2>DeepSeek 网页版账号</h2><div class="spacer"></div><span class="meta" id="upDsState">0 个账号</span></div>
               <div class="hint" style="margin-bottom:10px">
-                一个中继账号可以连多个 DS 网页账号。登录后：①「数据同步 → 官方聊天记录」可选账号拉取历史；② 聊天默认走网页账号（文字/图片/文档可用，语音与工具仍走 API）。
+                一个中继账号可以连多个 DS 网页账号。登录后：①「数据同步 → 官方聊天记录」可选账号拉取历史；② 聊天按「已配置的上游」顺序参与转发（文字/图片/文档可用，语音与工具仍走 API）。
               </div>
               <div class="hint" style="margin-bottom:10px;padding:9px 11px;border-radius:8px;border:1px solid color-mix(in srgb,var(--warn) 40%,var(--border));background:color-mix(in srgb,var(--warn) 8%,transparent);line-height:1.7">
                 <b>使用前请阅读</b><br>
@@ -3796,20 +3796,21 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
             tools.forEach(function (b) {
               var isSearch = b.type === 'search' || b.type === 'image_search'
                 || b.type === 'tool_search' || b.type === 'tool_image_search'
-              var results = Array.isArray(b.results) ? b.results.filter(function (r) { return r && r.url }) : []
+              var results = Array.isArray(b.results) ? b.results.filter(function (r) { return r && plainText(r.url) }) : []
               // 有结果就渲染成可展开的链接列表，链接能直接打开
               if (isSearch && results.length) {
                 var det = document.createElement('details')
                 det.className = 'tool-search'
                 var sum = document.createElement('summary')
+                var queryText = plainText(b.query || b.queries)
                 sum.textContent = (b.type === 'image_search' ? '图片搜索' : '联网搜索')
                   + ' · ' + results.length + ' 条结果'
-                  + (b.query ? '：' + b.query : '')
+                  + (queryText ? '：' + queryText : '')
                 det.appendChild(sum)
                 var list = document.createElement('div')
                 list.className = 'tool-search-list'
                 results.forEach(function (r) {
-                  var url = String(r.url || '')
+                  var url = plainText(r.url)
                   // 每条结果一个整块可点的链接，标题 + 域名 + 摘要纵向排列
                   var row = document.createElement('a')
                   row.className = 'sr'
@@ -3825,9 +3826,9 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                   }
                   var title = document.createElement('div')
                   title.className = 'sr-title'
-                  title.textContent = r.title || url || '(无标题)'
+                  title.textContent = plainText(r.title) || url || '(无标题)'
                   row.appendChild(title)
-                  var host = String(r.site || r.host || '')
+                  var host = plainText(r.site || r.host)
                   if (!host && url) {
                     try { host = new URL(url).hostname } catch (e) { host = '' }
                   }
@@ -3837,10 +3838,11 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                     meta.textContent = host
                     row.appendChild(meta)
                   }
-                  if (r.snippet) {
+                  var snippet = plainText(r.snippet)
+                  if (snippet) {
                     var sn = document.createElement('div')
                     sn.className = 'sr-snip'
-                    sn.textContent = r.snippet
+                    sn.textContent = snippet
                     row.appendChild(sn)
                   }
                   list.appendChild(row)
@@ -3912,6 +3914,23 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 
   /** 数据同步页内的分栏切换 */
   var syncTab = 'storage'
+  /** 把对象/数组安全地转成可读文本，避免渲染出 [object Object] */
+  var plainText = function (value) {
+    if (value === null || value === undefined) return ''
+    if (typeof value === 'string') return value
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+    if (Array.isArray(value)) {
+      return value.map(plainText).filter(Boolean).join(' / ')
+    }
+    if (typeof value === 'object') {
+      var keys = ['text', 'title', 'name', 'query', 'content', 'url', 'snippet', 'keyword']
+      for (var i = 0; i < keys.length; i += 1) {
+        if (typeof value[keys[i]] === 'string' && value[keys[i]]) return value[keys[i]]
+      }
+    }
+    return ''
+  }
+
   /* ---------------- 官方聊天记录 ---------------- */
   var dsItems = []
   var dsSelected = {}

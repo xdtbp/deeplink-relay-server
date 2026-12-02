@@ -100,6 +100,20 @@ export const listRemoteSessions = async (token, cursor = '') => {
   }
 }
 
+/** 官方字段有时是字符串、有时是对象/数组，统一转成可读文本 */
+const asText = (value, max = 300) => {
+  if (value == null) return ''
+  if (typeof value === 'string') return value.slice(0, max)
+  if (typeof value === 'number') return String(value)
+  if (Array.isArray(value)) return value.map((item) => asText(item, max)).filter(Boolean).join(' / ').slice(0, max)
+  if (typeof value === 'object') {
+    for (const key of ['text', 'title', 'name', 'query', 'content', 'url', 'snippet']) {
+      if (typeof value[key] === 'string' && value[key]) return value[key].slice(0, max)
+    }
+  }
+  return ''
+}
+
 const fileIdOf = (entry) => {
   for (const key of ['file_id', 'id', 'storage_id']) {
     if (typeof entry?.[key] === 'string' && entry[key]) return entry[key]
@@ -249,22 +263,22 @@ export const conversationToPayload = (detail) => {
         case 'TOOL_SEARCH':
           blocks.push({
             type: 'search',
-            query: Array.isArray(fragment.queries) ? fragment.queries.join(' / ').slice(0, 300) : '',
+            query: asText(fragment.queries, 300),
             results: (fragment.results ?? []).slice(0, 20).map((r) => ({
-              title: String(r?.title ?? '').slice(0, 160),
-              url: String(r?.url ?? '').slice(0, 600),
-              snippet: String(r?.snippet ?? '').slice(0, 240),
+              title: asText(r?.title, 160),
+              url: asText(r?.url, 600),
+              snippet: asText(r?.snippet, 240),
             })),
           })
           break
         case 'TOOL_IMAGE_SEARCH':
           blocks.push({
             type: 'image_search',
-            query: Array.isArray(fragment.queries) ? fragment.queries.join(' / ').slice(0, 200) : '',
+            query: asText(fragment.queries, 200),
             results: (fragment.results ?? []).slice(0, 20).map((r) => ({
-              title: String(r?.title ?? '').slice(0, 160),
-              url: String(r?.source_page_url ?? r?.url ?? '').slice(0, 600),
-              snippet: String(r?.snippet ?? '').slice(0, 240),
+              title: asText(r?.title, 160),
+              url: asText(r?.source_page_url ?? r?.url, 600),
+              snippet: asText(r?.snippet, 240),
             })),
           })
           break

@@ -443,9 +443,12 @@ export async function handleProxy(req, res, url, auth, store, deps) {
     dsCandidates.some((row) => row.upstream_id === wanted)
   )
   if (chatPath) {
-    const allowByDefault = !wanted && !accountHeader && !req.headers['x-relay-dsh'] &&
-      readSetting(store, 'dswebDefaultChat') !== false
-    if (dsWebWanted || (allowByDefault && dsCandidates.length)) {
+    // 没指定上游时，走「已配置的上游」里的第一条（默认上游）
+    const defaultRow = !wanted && !accountHeader && !req.headers['x-relay-dsh']
+      ? (store.defaultUpstream() ?? envUpstream())
+      : null
+    const defaultIsWeb = defaultRow?.kind === 'dsweb'
+    if (dsWebWanted || (defaultIsWeb && dsCandidates.length)) {
       const chunks = []
       let size = 0
       for await (const chunk of req) {
@@ -467,6 +470,9 @@ export async function handleProxy(req, res, url, auth, store, deps) {
         start = idx >= 0 ? idx : 0
       } else if (wanted && wanted !== 'dsweb') {
         const idx = dsCandidates.findIndex((row) => row.upstream_id === wanted)
+        start = idx >= 0 ? idx : 0
+      } else if (defaultIsWeb && defaultRow) {
+        const idx = dsCandidates.findIndex((row) => row.upstream_id === defaultRow.id)
         start = idx >= 0 ? idx : 0
       }
       const now = Date.now()
