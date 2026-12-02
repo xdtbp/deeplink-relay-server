@@ -24,6 +24,8 @@ import {
   capabilityLabels,
 } from './capabilities.mjs'
 import { tokenCapabilities } from './auth.mjs'
+import { handleDsWebChat } from './dsweb-proxy.mjs'
+import { SecretBox } from './crypto.mjs'
 import { isTranscribable, sessionIdOf, parseRequestMessages, parseReplyDetailed, transcribe } from './transcript.mjs'
 
 const PROXY_PREFIX = '/api/v1/proxy'
@@ -421,6 +423,37 @@ export async function handleProxy(req, res, url, auth, store, deps) {
   const path = rawPath.startsWith('/') ? rawPath : `/${rawPath}`
   if (!pathAllowed(path)) {
     return fail(req, res, 403, 'path_not_allowed', `该路径不允许经中继转发：${path}`)
+  }
+
+  // DS 网页账号：只接管聊天协议，其它接口继续走正常上游
+  const chatPath = /\/chat\/completions$/.test(path) || /\/messages$/.test(path)
+  if (chatPath) {
+    const wanted = String(req.headers['x-relay-upstream'] ?? '').trim()
+    let useWeb = wanted === 'dsweb'
+    if (!wanted && !req.headers['x-relay-dsh'] && !clientCredentials(req).hasAny) {
+      const def = store.defaultUpstream()
+      if (!def?.api_key_enc && !config.upstreamKey && store.getDsWebToken(auth.user.id)?.token_enc) useWeb = true
+    }
+    if (useWeb) {
+      const chunks = []
+      let size = 0
+      for await (const chunk of req) {
+        size += chunk.length
+        if (size > config.maxBody.proxy) return fail(req, res, 413, 'payload_too_large', '请求体超过上限')
+        chunks.push(chunk)
+      }
+      let body
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      } catch {
+        return fail(req, res, 400, 'invalid_json', '请求体不是合法 JSON')
+      }
+      const row = store.getDsWebToken(auth.user.id)
+      const token = row ? SecretBox.open(row.token_enc, `dsweb:${auth.user.id}`) : ''
+      if (!token) return fail(req, res, 400, 'not_connected', '还没有连接 DeepSeek 网页账号')
+      await handleDsWebChat({ req, res, store, userId: auth.user.id, token, path, body })
+      return
+    }
   }
 
   // 续推快路径：断线重连时不碰上游，直接从帧缓冲接回，避免重复计费。

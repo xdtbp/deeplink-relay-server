@@ -1272,7 +1272,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
             <div class="card">
               <div class="card-head"><h2>DeepSeek 网页版账号</h2><div class="spacer"></div><span class="meta" id="upDsState">未连接</span></div>
               <div class="hint" style="margin-bottom:10px">
-                这个账号只用于拉取官方聊天记录，<b>不参与对话转发</b>；拉取入口在「数据同步 → 官方聊天记录」。
+                登录后可拉取官方聊天记录，同时作为<b>聊天上游</b>（实验性）：纯文字与图片附件可用；语音、文件解析、工具调用暂不支持。配置了 API Key 时优先走 API。
               </div>
               <div class="row" style="flex-wrap:wrap;gap:8px">
                 <button id="upDsLogin">打开浏览器登录</button>
@@ -1905,7 +1905,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       var status = await api('/api/v1/dsweb/status')
       setText('upDsState', status.connected ? '已连接' : '未连接')
       setText('upDsHint', status.connected
-        ? '上次拉取：' + upDsTime(status.lastSyncAt) + '。去「数据同步 → 官方聊天记录」刷新列表并同步。'
+        ? '已连接 · 聊天转发已启用（文字/图片） · 上次拉取 ' + upDsTime(status.lastSyncAt)
         : '点击「打开浏览器登录」，在弹窗里完成 DeepSeek 网页版登录即可。')
     } catch (e) {
       setText('upDsHint', e.message)
@@ -3752,7 +3752,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     if ($('dsLogin')) $('dsLogin').classList.toggle('hidden', connected)
     if ($('dsState')) $('dsState').textContent = connected ? '已连接' : '未连接'
     if ($('dsAccountInfo')) {
-      $('dsAccountInfo').textContent = '上次拉取：' + (connected && status.lastSyncAt ? dsTime(status.lastSyncAt) : '从未')
+      $('dsAccountInfo').textContent = (connected ? '聊天转发：已启用（文字/图片）' : '') + ' · 上次拉取：' + (connected && status.lastSyncAt ? dsTime(status.lastSyncAt) : '从未')
     }
     if (status && status.schedule) fillDsSchedule(status.schedule)
     if (!connected) {

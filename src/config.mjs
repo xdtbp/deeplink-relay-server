@@ -190,6 +190,8 @@ export const config = {
     /** 官方站点；测试可指向本地 mock */
     base: str(process.env.RELAY_DSWEB_BASE, 'https://chat.deepseek.com').replace(/\/+$/, ''),
     timeoutMs: num(process.env.RELAY_DSWEB_TIMEOUT_MS, 20000),
+    /** PoW WASM 地址；留空自动从官网前端发现（hash 会变） */
+    wasmUrl: str(process.env.RELAY_DSWEB_WASM_URL),
     /** 拉取并发与请求间隔，避免触发官方限流 */
     concurrency: num(process.env.RELAY_DSWEB_CONCURRENCY, 2),
     intervalMs: num(process.env.RELAY_DSWEB_INTERVAL_MS, 300),

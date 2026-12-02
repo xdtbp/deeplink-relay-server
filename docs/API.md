@@ -602,6 +602,16 @@ chat_sessions/{id}_files/...   附件原件
 - 附件写进用户消息的 `FILE` 片段，`export_path` 指向包内原件；归档里没有原件的条目会省略 `export_path`。
 - 响应体是流式 zip（`Content-Disposition: attachment`），浏览器登录态可直接下载，不占内存。
 
+### DS 网页账号作为聊天上游（实验性）
+
+连接后，如果没有配置 API Key / DSH 账号，`/api/v1/proxy/v1/chat/completions` 与
+`/api/v1/proxy/anthropic/v1/messages` 会自动走 Web 协议（也可以用 `x-relay-upstream: dsweb` 强制指定）：
+
+- 支持：纯文字、思考过程、图片附件（data URL / base64，服务端转存到 Web 文件接口）
+- 不支持：语音、文件解析、工具调用、联网搜索开关
+- 实现：创建临时 Web 会话 → PoW（DeepSeekHashV1 WASM）→ SSE → 翻译回 OpenAI/Anthropic 协议，结束后删除临时会话
+- 属于逆向通道，官方改动可能让它失效；有 API Key 时应优先走 API 上游
+
 ### `POST /api/v1/dsweb/token`（连接官方账号）
 
 用浏览器 `localStorage.userToken` 的 `value` 连接 DeepSeek 网页版。请求：
@@ -1391,6 +1401,8 @@ await relayFetch(server, '/api/v1/sync/ack', {
 ---
 
 ## 13. 版本与变更
+
+- `v2.11.0`：DS 网页账号接入聊天转发（实验性）——无 API Key/DSH 时，OpenAI/Anthropic 聊天请求自动走 Web 协议；实现 DeepSeekHashV1 PoW（复用官网 WASM、自动发现 hash）、临时会话、SSE 翻译、图片附件上传（upload_file + ref_file_ids）。语音/文件/工具仍不支持。
 
 - `v2.10.1`：修复官方会话列表标题被 100% 宽的复选框挤没——复选框限定 16px，顺序改为「标题 / 勾选 / 状态 / 时间」。
 
