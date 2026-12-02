@@ -252,7 +252,7 @@ export class Store {
   #migrate() {
     const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
     // 迁移脚本整体幂等（add 会先查列是否存在），所以只在已是最新版本时跳过
-    if (version >= 11) return
+    if (version >= 12) return
     const columns = (table) =>
       new Set(this.#db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name))
     const add = (table, column, ddl) => {
@@ -339,7 +339,7 @@ export class Store {
     this.#db.exec(`CREATE TABLE IF NOT EXISTS ds_web_prefs (
       user_id             TEXT PRIMARY KEY,
       async_enabled       INTEGER NOT NULL DEFAULT 0,
-      async_interval_sec  INTEGER NOT NULL DEFAULT 5,
+      async_interval_sec  INTEGER NOT NULL DEFAULT 120,
       updated_at          INTEGER NOT NULL
     )`)
     // 旧单账号数据搬过来；一次性，之后 ds_web_tokens 只读不再写
@@ -362,6 +362,31 @@ export class Store {
       }
     }
     this.#db.exec('PRAGMA user_version = 11;')
+    // v12：DS 网页账号作为特殊上游参与排序与故障转移
+    add('ds_web_accounts', 'limited_until', 'limited_until INTEGER NOT NULL DEFAULT 0')
+    add('ds_web_accounts', 'limited_reason', "limited_reason TEXT NOT NULL DEFAULT ''")
+    for (const acc of this.#db.prepare('SELECT id, label, account, created_at FROM ds_web_accounts').all()) {
+      const upId = 'dsweb_' + acc.id
+      if (this.#db.prepare('SELECT id FROM upstreams WHERE id = ?').get(upId)) continue
+      this.#db.prepare(
+        `INSERT INTO upstreams (id, name, kind, base_url, api_key_enc, enabled, is_default, priority, created_at, updated_at)
+         VALUES (?, ?, 'dsweb', 'dsweb', '', 1, 0, 50, ?, ?)`
+      ).run(upId, this.#uniqueUpstreamName(acc.label || acc.account || 'DS 网页账号'), acc.created_at || now(), acc.created_at || now())
+    }
+    this.#db.exec('PRAGMA user_version = 12;')
+  }
+
+  /** 上游名称唯一：重名时追加序号 */
+  #uniqueUpstreamName(base) {
+    const raw = String(base || 'DS 网页账号').trim().slice(0, 40) || 'DS 网页账号'
+    let name = raw
+    let n = 2
+    while (this.#stmt('SELECT id FROM upstreams WHERE name = ?').get(name)) {
+      const suffix = ' ' + n
+      name = raw.slice(0, Math.max(1, 40 - suffix.length)) + suffix
+      n += 1
+    }
+    return name
   }
 
   #stmt(sql) {
@@ -885,7 +910,8 @@ export class Store {
   listDsWebAccounts(userId) {
     return this.#stmt(
       `SELECT id, user_id, label, account, is_default, last_sync_at,
-              auto_enabled, auto_interval_sec, auto_mode, auto_last_run, created_at, updated_at
+              auto_enabled, auto_interval_sec, auto_mode, auto_last_run,
+              limited_until, limited_reason, created_at, updated_at
        FROM ds_web_accounts WHERE user_id = ?
        ORDER BY is_default DESC, created_at`
     ).all(userId)
@@ -914,6 +940,11 @@ export class Store {
           auto_enabled, auto_interval_sec, auto_mode, auto_last_run, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, 0, 0, 300, 'incremental', 0, ?, ?)`
       ).run(id, userId, String(label).slice(0, 60), String(account).slice(0, 120), tokenEnc, isDefault || empty ? 1 : 0, at, at)
+      // 作为特殊上游出现在「已配置的上游」，参与优先级与故障转移
+      this.#stmt(
+        `INSERT INTO upstreams (id, name, kind, base_url, api_key_enc, enabled, is_default, priority, created_at, updated_at)
+         VALUES (?, ?, 'dsweb', 'dsweb', '', 1, 0, 50, ?, ?)`
+      ).run('dsweb_' + id, this.#uniqueUpstreamName(label || account || 'DS 网页账号'), at, at)
     })
     return id
   }
@@ -923,16 +954,21 @@ export class Store {
     if (!row) return false
     this.#write(() => {
       if (isDefault) this.#stmt('UPDATE ds_web_accounts SET is_default = 0 WHERE user_id = ?').run(userId)
+      const nextLabel = label === undefined ? row.label : String(label).slice(0, 60)
       this.#stmt(
         `UPDATE ds_web_accounts
          SET label = ?, account = ?, is_default = ?, updated_at = ?
          WHERE user_id = ? AND id = ?`
       ).run(
-        label === undefined ? row.label : String(label).slice(0, 60),
+        nextLabel,
         account === undefined ? row.account : String(account).slice(0, 120),
         isDefault ? 1 : row.is_default,
         now(), userId, id
       )
+      if (label !== undefined) {
+        const name = this.#uniqueUpstreamName(nextLabel || row.account || 'DS 网页账号')
+        this.#stmt('UPDATE upstreams SET name = ?, updated_at = ? WHERE id = ?').run(name, now(), 'dsweb_' + id)
+      }
     })
     return true
   }
@@ -943,6 +979,7 @@ export class Store {
       const row = this.getDsWebAccount(userId, id)
       if (!row) return false
       this.#stmt('DELETE FROM ds_web_accounts WHERE user_id = ? AND id = ?').run(userId, id)
+      this.#stmt('DELETE FROM upstreams WHERE id = ?').run('dsweb_' + id)
       if (row.is_default) {
         const next = this.#stmt(
           'SELECT id FROM ds_web_accounts WHERE user_id = ? ORDER BY created_at LIMIT 1'
@@ -973,8 +1010,12 @@ export class Store {
   }
 
   setDsWebAccountToken(userId, accountId, tokenEnc, account = '') {
-    this.#stmt('UPDATE ds_web_accounts SET token_enc = ?, account = ?, updated_at = ? WHERE user_id = ? AND id = ?')
-      .run(tokenEnc, String(account).slice(0, 120), now(), userId, accountId)
+    // 重新登录视为解除限额
+    this.#stmt(
+      `UPDATE ds_web_accounts
+       SET token_enc = ?, account = ?, limited_until = 0, limited_reason = '', updated_at = ?
+       WHERE user_id = ? AND id = ?`
+    ).run(tokenEnc, String(account).slice(0, 120), now(), userId, accountId)
   }
 
   getDsWebSchedule(accountId) {
@@ -1008,6 +1049,31 @@ export class Store {
   disableDsWebAuto(accountId) {
     return this.#stmt('UPDATE ds_web_accounts SET auto_enabled = 0, updated_at = ? WHERE id = ?')
       .run(now(), accountId).changes
+  }
+
+  /** DS 网页账号候选：按上游优先级排序，供聊天故障转移使用 */
+  listDsWebCandidates(userId) {
+    return this.#stmt(
+      `SELECT u.id AS upstream_id, u.name, u.priority, u.enabled, u.created_at,
+              a.id AS account_id, a.token_enc, a.is_default,
+              a.limited_until, a.limited_reason
+       FROM upstreams u
+       JOIN ds_web_accounts a ON u.id = 'dsweb_' || a.id
+       WHERE a.user_id = ? AND u.enabled = 1
+       ORDER BY u.priority ASC, u.created_at ASC`
+    ).all(userId)
+  }
+
+  markDsWebLimited(accountId, until, reason = '') {
+    return this.#stmt(
+      'UPDATE ds_web_accounts SET limited_until = ?, limited_reason = ?, updated_at = ? WHERE id = ?'
+    ).run(Math.max(0, Number(until) || 0), String(reason).slice(0, 200), now(), accountId).changes
+  }
+
+  clearDsWebLimited(accountId) {
+    return this.#stmt(
+      "UPDATE ds_web_accounts SET limited_until = 0, limited_reason = '', updated_at = ? WHERE id = ?"
+    ).run(now(), accountId).changes
   }
 
   getDsWebPrefs(userId) {

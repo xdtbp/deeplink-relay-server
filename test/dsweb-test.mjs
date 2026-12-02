@@ -195,6 +195,28 @@ try {
     assert.equal(accList.data.accounts.filter((a) => a.isDefault).length, 1)
     assert.equal(accList.data.accounts[0].label, '工作号')
   })
+  console.log('作为特殊上游')
+  const upstreams = await call('/api/v1/upstreams/all')
+  const dsRow = (upstreams.data.upstreams || []).find((row) => row.accountId === good.data.id)
+  await check('已配置的上游里出现 DS 网页账号', () => {
+    assert.ok(dsRow, '找不到 dsweb 上游')
+    assert.equal(dsRow.source, 'dsweb')
+    assert.equal(dsRow.kind, 'dsweb')
+    assert.equal(dsRow.priority, 50)
+  })
+  const renamed = await call('/api/v1/upstreams/' + encodeURIComponent(dsRow.id), {
+    method: 'PATCH', body: JSON.stringify({ name: '工作号改名' }),
+  })
+  await check('上游改名同步账号备注', async () => {
+    assert.equal(renamed.status, 200)
+    const list = await call('/api/v1/dsweb/accounts')
+    const hit = list.data.accounts.find((a) => a.id === good.data.id)
+    assert.equal(hit.label, '工作号改名')
+  })
+
+  const asyncDefault = await call('/api/v1/dsweb/async')
+  await check('异步拉取默认 120 秒', () => assert.equal(asyncDefault.data.intervalSec, 120))
+
   const status = await call('/api/v1/dsweb/status')
   await check('状态显示已连接并带账号', () => {
     assert.equal(status.data.connected, true)
@@ -383,8 +405,8 @@ try {
   await check('取消未知任务返回 404', () => assert.equal(cancelUnknown.status, 404))
 
   console.log('删除账号')
-  const del = await call('/api/v1/dsweb/accounts/' + second.data.id, { method: 'DELETE' })
-  await check('删除账号成功', () => assert.equal(del.status, 200))
+  const del = await call('/api/v1/upstreams/dsweb_' + second.data.id, { method: 'DELETE' })
+  await check('从上游列表删除会一并删账号', () => assert.equal(del.status, 200))
   const afterDel = await call('/api/v1/dsweb/accounts')
   await check('列表少一个账号', () => assert.equal(afterDel.data.accounts.length, 3))
   const after = await call('/api/v1/dsweb/status?account=' + second.data.id)

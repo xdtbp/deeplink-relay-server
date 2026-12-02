@@ -22,7 +22,12 @@ const normalizeTime = (value) => {
   return n < 1e12 ? n * 1000 : n
 }
 
-const failure = (message, status = 0, code = '') => Object.assign(new Error(message), { status, code })
+const QUOTA_RE = /(限额|上限|额度|次数|频率|过于频繁|稍后再试|rate.?limit|too many|quota|exceeded)/i
+const failure = (message, status = 0, code = '') => {
+  const error = Object.assign(new Error(message), { status, code })
+  if (status === 429 || QUOTA_RE.test(String(message))) error.quota = true
+  return error
+}
 
 /** 统一请求官方 API：解包 data.biz_data，非 0 业务码转成可读错误 */
 const call = async (token, path, { timeoutMs = config.dsweb.timeoutMs } = {}) => {
@@ -294,6 +299,31 @@ export const conversationToPayload = (detail) => {
     updatedAt: normalizeTime(session.updated_at) || createdAt,
     messages,
     source: 'deepseek-web',
+  }
+}
+
+/** 限额探测：刷新一次会话列表，看返回里有没有 quota 相关标记 */
+export const probeQuota = async (token) => {
+  try {
+    const res = await fetch(`${config.dsweb.base}/api/v0/chat_session/fetch_page?lte_cursor.pinned=false`, {
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/json',
+        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) relay-server',
+      },
+      signal: AbortSignal.timeout(8000),
+    })
+    if (res.status === 429) return { limited: true, reason: 'HTTP 429' }
+    const text = await res.text()
+    if (/"quota_exceeded"\s*:\s*(true|1)/i.test(text)) return { limited: true, reason: 'quota_exceeded' }
+    const message = text.match(/"quota_exceeded_message"\s*:\s*"([^"]{1,120})"/i)?.[1] ?? ''
+    if (message) return { limited: true, reason: message }
+    if (/(今日|每日|当天).{0,8}(额度|次数).{0,10}(用完|上限|已达)/.test(text)) {
+      return { limited: true, reason: '额度已用完' }
+    }
+    return { limited: false }
+  } catch {
+    return { limited: false }
   }
 }
 

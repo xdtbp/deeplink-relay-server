@@ -37,17 +37,26 @@ const webPost = async (token, path, body, extra = {}) => {
   return { res, text, json }
 }
 
+const QUOTA_RE = /(限额|上限|额度|次数|频率|过于频繁|稍后再试|rate.?limit|too many|quota|exceeded)/i
+const webError = (message, { status = 0, code = '' } = {}) => {
+  const error = new Error(message)
+  error.status = status
+  error.code = code
+  if (QUOTA_RE.test(String(message))) error.quota = true
+  return error
+}
+
 const createPow = async (token, targetPath) => {
   const { json } = await webPost(token, '/api/v0/chat/create_pow_challenge', { target_path: targetPath })
   const challenge = json?.data?.biz_data?.challenge
-  if (!challenge) throw new Error(json?.data?.biz_msg || '获取 PoW 挑战失败')
+  if (!challenge) throw webError(json?.data?.biz_msg || json?.msg || '获取 PoW 挑战失败', { code: json?.data?.biz_code })
   return solveChallenge(challenge)
 }
 
 const createSession = async (token) => {
   const { json } = await webPost(token, '/api/v0/chat_session/create', {})
   const id = json?.data?.biz_data?.chat_session?.id
-  if (!id) throw new Error(json?.data?.biz_msg || '创建 Web 会话失败')
+  if (!id) throw webError(json?.data?.biz_msg || json?.msg || '创建 Web 会话失败', { code: json?.data?.biz_code })
   return id
 }
 
@@ -242,11 +251,11 @@ const streamCompletion = async (token, sessionId, prompt, refFileIds, { thinking
     }),
     signal: AbortSignal.timeout(300000),
   })
-  if (!res.ok) throw new Error(`Web completion HTTP ${res.status}`)
+  if (!res.ok) throw webError(`Web completion HTTP ${res.status}`, { status: res.status })
   const type = res.headers.get('content-type') || ''
   if (!type.includes('text/event-stream')) {
     const json = await res.json().catch(() => null)
-    throw new Error(json?.msg || json?.data?.biz_msg || 'Web completion 返回非流式错误')
+    throw webError(json?.msg || json?.data?.biz_msg || 'Web completion 返回非流式错误', { status: res.status, code: json?.data?.biz_code })
   }
 
   const state = {
@@ -292,7 +301,7 @@ const streamCompletion = async (token, sessionId, prompt, refFileIds, { thinking
     }
   }
   reader.cancel().catch(() => {})
-  if (state.error) throw new Error(state.error)
+  if (state.error) throw webError(state.error)
   return { text: state.fragments.filter((f) => f.type === 'text').map((f) => f.content).join(''), thinking: state.fragments.filter((f) => f.type === 'thinking').map((f) => f.content).join(''), usage: state.usage }
 }
 
@@ -313,12 +322,17 @@ const openSse = (res) => {
 }
 
 /** 入口：body 已解析，path 决定协议 */
-export const handleDsWebChat = async ({ req, res, store, userId, token, path, body }) => {
+export const handleDsWebChat = async ({ req, res, store, userId, token, path, body, accountId = '', accountName = '' }) => {
   const anthropic = path.includes('/messages')
   const model = String(body?.model ?? 'deepseek-web')
   const stream = Boolean(body?.stream)
   const thinking = Boolean(body?.thinking?.type === 'enabled' || /reason/i.test(model))
-  const search = Boolean(body?.search_enabled || body?.web_search)
+  const search = Boolean(
+    body?.search_enabled ||
+    body?.web_search ||
+    body?.web_search_options ||
+    (Array.isArray(body?.tools) && body.tools.some((tool) => /search/i.test(String(tool?.type ?? tool?.name ?? ''))))
+  )
   const messages = Array.isArray(body?.messages) ? body.messages : []
   const system = anthropic ? textOfContent(body?.system) : textOfContent(messages.find((m) => m?.role === 'system')?.content)
   const chatMessages = anthropic ? messages : messages.filter((m) => m?.role !== 'system')
@@ -331,11 +345,17 @@ export const handleDsWebChat = async ({ req, res, store, userId, token, path, bo
   try {
     const refFileIds = images.length ? await uploadImages(token, images) : []
     if (stream) {
-      openSse(res)
+      let opened = false
+      const ensureOpen = () => {
+        if (opened) return
+        opened = true
+        openSse(res)
+      }
       let started = false
       const start = () => {
         if (started) return
         started = true
+        ensureOpen()
         if (anthropic) {
           sseWrite(res, 'message_start', { type: 'message_start', message: { id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } } })
           sseWrite(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } })
@@ -345,7 +365,9 @@ export const handleDsWebChat = async ({ req, res, store, userId, token, path, bo
       }
       let thinkingOpen = anthropic
       let textOpen = false
-      const result = await streamCompletion(token, sessionId, prompt, refFileIds, { thinking, search }, {
+      let result
+      try {
+        result = await streamCompletion(token, sessionId, prompt, refFileIds, { thinking, search }, {
         createdAt: created,
         onDelta: (kind, text) => {
           if (!text) return
@@ -370,7 +392,19 @@ export const handleDsWebChat = async ({ req, res, store, userId, token, path, bo
             sseWrite(res, null, { id, object: 'chat.completion.chunk', created: Math.floor(created / 1000), model, choices: [{ index: 0, delta, finish_reason: null }] })
           }
         },
-      })
+        })
+      } catch (error) {
+        // 还没写响应头：交给上层换账号；已经开始的流只能把错误吐给客户端
+        if (!opened) throw error
+        if (anthropic) sseWrite(res, 'error', { type: 'error', error: { type: 'api_error', message: error.message } })
+        else {
+          sseWrite(res, null, { error: { message: error.message, type: error.quota ? 'quota_exceeded' : 'upstream_error' } })
+          res.write('data: [DONE]\n\n')
+        }
+        res.end()
+        return
+      }
+      if (!started) start()
       if (anthropic) {
         if (!started) {
           sseWrite(res, 'message_start', { type: 'message_start', message: { id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } } })

@@ -612,7 +612,19 @@ chat_sessions/{id}_files/...   附件原件
 - 实现：创建临时 Web 会话 → PoW（DeepSeekHashV1 WASM）→ SSE → 翻译回 OpenAI/Anthropic 协议，结束后删除临时会话
 - 属于逆向通道，官方改动可能让它失效；有 API Key 时应优先走 API 上游
 
-### DeepSeek 网页账号（多账号）
+### DeepSeek 网页账号（多账号 / 特殊上游）
+
+每个 DS 网页账号会同步成一个 `kind=dsweb` 的**特殊上游**，出现在「已配置的上游」列表里，
+默认优先级 50，可改名、启停、上移下移。它只承载聊天，且**聊天 + 文件解析 + 网页搜索必须一起用**：
+对 `dsweb` 上游调用非聊天路径会返回 `400 dsweb_chat_only`，不会把文件解析或搜索拆到别的上游。
+
+聊天时按上游优先级依次尝试；命中限额 / 令牌失效 / 网关错误会自动换下一个账号，
+全部不可用才返回 `429 dsweb_limited`（或 `502 dsweb_failed`）。命中限额后该账号冷却
+`dswebCooldownMin` 分钟（默认 30）；重新登录或 `PUT /accounts/:id { "clearLimit": true }` 可提前解除。
+
+文件解析与网页搜索：随聊天一起走 Web 协议——请求里带 `search_enabled` / `web_search` /
+`tools[].type` 含 `search` 时开启联网；图片与文档以 base64 上传后通过 `ref_file_ids` 引用。
+语音不在这个通道里（见「语音（实验性）」）。
 
 一个中继账号可以连多个 DS 网页账号：账号统一在「上游接口 → 登录 DS 账号」里管理，
 「数据同步 → 官方聊天记录」只负责选择账号并同步。每个账号有独立的定时拉取配置。
@@ -686,10 +698,10 @@ chat_sessions/{id}_files/...   附件原件
 ### `GET /api/v1/dsweb/async` / `PUT /api/v1/dsweb/async`（异步拉取，全局）
 
 ```json
-{ "enabled": true, "intervalSec": 5 }
+{ "enabled": true, "intervalSec": 120 }
 ```
 
-- 只影响账号的**第一次拉取**（`lastSyncAt = 0`）：按 `intervalSec` 秒逐条排队，并发固定为 1。
+- 只影响账号的**第一次拉取**（`lastSyncAt = 0`）：按 `intervalSec` 秒逐条排队，并发固定为 1；默认 120 秒。
 - 已有任务在跑时，新的拉取请求返回 `202 { queued: true, position }` 进入队列，而不是 409。
 - 之后的增量同步仍按 `dswebIntervalMs` 正常节奏执行，不受此项影响。
 
@@ -1465,6 +1477,8 @@ await relayFetch(server, '/api/v1/sync/ack', {
 ---
 
 ## 13. 版本与变更
+
+- `v2.13.0`：**DS 账号升级为特殊上游**——每个网页账号自动同步成 `kind=dsweb` 的上游（优先级 50、可改名/启停/排序），聊天按上游顺序调用，命中限额/令牌失效/网关错误自动切下一个账号（DB v12 增加 `limited_until`/`limited_reason`）；非聊天路径调用 dsweb 上游直接 400，保证「聊天 + 文件解析 + 网页搜索」不被拆开。对话结束后自动探一次限额（对应「刷新页面就能看到」）。「登录 DS 账号」页新增风险提示与免责声明、账号改名、解除限额；异步拉取默认间隔改为 120 秒。
 
 - `v2.12.0`：**官方聊天记录多账号化 + 附件原件下载**。DS 网页账号改由「上游接口 → 登录 DS 账号」统一管理（可多个、可设默认、可删除），「数据同步」只负责选账号；每个账号独立定时拉取。拉取时按 `signed_path` 从 `files.deepseek.com/api` 下载图片（`ty=p`）与文件（`ty=r`）写入本地归档，`app_files.remote_id` 去重，重复拉取不再重复下载——官方拉取的会话因此也能被批量导出 / 官方格式导出带上附件。新增 `GET/POST /api/v1/dsweb/accounts`、`PUT/DELETE /api/v1/dsweb/accounts/:id`、`/accounts/:id/schedule`、`/api/v1/dsweb/async`（异步拉取，只影响第一次拉取）、`/pull/:jobId/cancel`。聊天记录里的图片附件改为只显示缩略图，其它文件显示截断文件名 + 下载按钮。设置页新增「高级」分组（搜索扫描上限、官方拉取并发/间隔、聊天默认走网页账号）与「恢复默认」。DB v11 新增 `ds_web_accounts` / `ds_web_prefs`，`app_files.remote_id`。
 

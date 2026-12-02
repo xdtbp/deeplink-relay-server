@@ -71,6 +71,8 @@ const accountView = (row, activeJobId = '') => ({
   account: row.account || '',
   isDefault: Boolean(row.is_default),
   lastSyncAt: Number(row.last_sync_at) || 0,
+  limitedUntil: Number(row.limited_until) || 0,
+  limitedReason: row.limited_reason || '',
   schedule: scheduleView(row),
   activeJob: activeJobId || '',
 })
@@ -489,7 +491,7 @@ const drainQueue = async (ctx) => {
   if (Date.now() < waitUntil) return
   QUEUE.shift()
   const prefs = ctx.store.getDsWebPrefs(next.userId)
-  const pace = Number(prefs?.async_interval_sec) || 5
+  const pace = Number(prefs?.async_interval_sec) || 120
   startJob(ctx, account, {
     scope: next.scope,
     items: next.items,
@@ -543,7 +545,7 @@ export const handleDsWeb = async (req, res, url, ctx, auth) => {
       queue: queueView(userId),
       async: (() => {
         const prefs = store.getDsWebPrefs(userId)
-        return { enabled: Boolean(prefs?.async_enabled), intervalSec: Number(prefs?.async_interval_sec) || 5 }
+        return { enabled: Boolean(prefs?.async_enabled), intervalSec: Number(prefs?.async_interval_sec) || 120 }
       })(),
     })
     return
@@ -585,6 +587,9 @@ export const handleDsWeb = async (req, res, url, ctx, auth) => {
 
   if (accountMatch && req.method === 'PUT') {
     const body = await readJson(req, config.maxBody.json)
+    if (body?.clearLimit) {
+      store.clearDsWebLimited(accountMatch[1])
+    }
     const ok = store.updateDsWebAccount(userId, accountMatch[1], {
       label: body?.label,
       isDefault: Boolean(body?.isDefault),
@@ -620,11 +625,11 @@ export const handleDsWeb = async (req, res, url, ctx, auth) => {
   if (url.pathname === '/api/v1/dsweb/async' && (req.method === 'GET' || req.method === 'PUT')) {
     if (req.method === 'GET') {
       const prefs = store.getDsWebPrefs(userId)
-      json(req, res, 200, { enabled: Boolean(prefs?.async_enabled), intervalSec: Number(prefs?.async_interval_sec) || 5 })
+      json(req, res, 200, { enabled: Boolean(prefs?.async_enabled), intervalSec: Number(prefs?.async_interval_sec) || 120 })
       return
     }
     const body = await readJson(req, config.maxBody.json)
-    const intervalSec = Math.min(3600, Math.max(1, Math.round(Number(body?.intervalSec) || 5)))
+    const intervalSec = Math.min(3600, Math.max(1, Math.round(Number(body?.intervalSec) || 120)))
     store.saveDsWebPrefs(userId, { enabled: Boolean(body?.enabled), intervalSec })
     store.audit(userId, 'dsweb.async', userId, `${body?.enabled ? 'on' : 'off'} / ${intervalSec}s`, '')
     json(req, res, 200, { enabled: Boolean(body?.enabled), intervalSec })
@@ -645,7 +650,7 @@ export const handleDsWeb = async (req, res, url, ctx, auth) => {
       queue: queueView(userId),
       async: (() => {
         const prefs = store.getDsWebPrefs(userId)
-        return { enabled: Boolean(prefs?.async_enabled), intervalSec: Number(prefs?.async_interval_sec) || 5 }
+        return { enabled: Boolean(prefs?.async_enabled), intervalSec: Number(prefs?.async_interval_sec) || 120 }
       })(),
     })
     return
@@ -782,7 +787,7 @@ export const handleDsWeb = async (req, res, url, ctx, auth) => {
     const prefs = store.getDsWebPrefs(userId)
     const asyncEnabled = Boolean(prefs?.async_enabled)
     const firstPull = !Number(account.row.last_sync_at)
-    const paceSec = Math.max(1, Number(prefs?.async_interval_sec) || 5)
+    const paceSec = Math.max(1, Number(prefs?.async_interval_sec) || 120)
     const asyncPace = asyncEnabled && firstPull
 
     const syncMode = body?.mode === 'new' ? 'new' : 'merge'

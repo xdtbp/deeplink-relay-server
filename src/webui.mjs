@@ -1151,7 +1151,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                     <div class="ds-async-head">异步拉取（全局）</div>
                     <label class="line"><input type="checkbox" id="dsAsyncEnabled" /> 开启</label>
                     <label class="line">间隔
-                      <input type="number" id="dsAsyncSec" min="1" max="3600" step="1" value="5" /> 秒
+                      <input type="number" id="dsAsyncSec" min="1" max="3600" step="10" value="120" /> 秒
                     </label>
                     <div class="row"><button class="ghost small" id="dsAsyncSave">保存异步设置</button></div>
                     <div class="hint" id="dsAsyncHint">开启后，账号的<b>第一次拉取</b>会按设定秒数逐条排队；已有任务时新任务进入队列，不再直接报忙。之后增量同步不受影响。</div>
@@ -1292,6 +1292,14 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
               <div class="card-head"><h2>DeepSeek 网页版账号</h2><div class="spacer"></div><span class="meta" id="upDsState">0 个账号</span></div>
               <div class="hint" style="margin-bottom:10px">
                 一个中继账号可以连多个 DS 网页账号。登录后：①「数据同步 → 官方聊天记录」可选账号拉取历史；② 聊天默认走网页账号（文字/图片/文档可用，语音与工具仍走 API）。
+              </div>
+              <div class="hint" style="margin-bottom:10px;padding:9px 11px;border-radius:8px;border:1px solid color-mix(in srgb,var(--warn) 40%,var(--border));background:color-mix(in srgb,var(--warn) 8%,transparent);line-height:1.7">
+                <b>使用前请阅读</b><br>
+                1. 这是<b>逆向网页版接口</b>，不是官方 API；官方随时可能改协议或收紧风控，导致拉取/转发失效。<br>
+                2. 频繁切换账号、短时间大量拉取，可能触发风控甚至临时封禁，请控制频率、只同步需要的会话。<br>
+                3. 令牌用 AES-GCM 加密保存在本机 <span class="code" style="display:inline;padding:1px 4px">data/</span> 目录，接口不回显；删除账号会同时删除令牌。<br>
+                4. 网页账号的语音、联网搜索、文件解析能力以官方网页版为准，可能随时变化；命中限额会自动切到下一个账号。<br>
+                5. 因使用本功能导致的账号限制、数据差异或其它后果，由使用者自行承担。
               </div>
               <div class="list" id="upDsList"><div class="empty">还没有账号</div></div>
               <div class="row" style="flex-wrap:wrap;gap:8px;margin-top:12px">
@@ -1973,7 +1981,44 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         ' · 上次拉取 ' + upDsTime(a.lastSyncAt)
       name.appendChild(title)
       name.appendChild(meta)
+      if (Number(a.limitedUntil) > Date.now()) {
+        var lim = document.createElement('div')
+        lim.className = 'meta'
+        lim.style.cssText = 'font-size:10.5px;color:var(--warn)'
+        lim.textContent = '限额中：' + (a.limitedReason || '额度用完') + ' · 恢复 ' + upDsTime(a.limitedUntil)
+        name.appendChild(lim)
+      }
       row.appendChild(name)
+      var renameBtn = document.createElement('button')
+      renameBtn.className = 'ghost small'
+      renameBtn.textContent = '改名'
+      renameBtn.onclick = async function () {
+        var next = prompt('账号备注名', a.label || a.account || '')
+        if (next === null || !next.trim()) return
+        try {
+          await api('/api/v1/dsweb/accounts/' + encodeURIComponent(a.id), {
+            method: 'PUT', body: JSON.stringify({ label: next.trim() }),
+          })
+          await loadUpDsStatus()
+          toast('已改名')
+        } catch (e) { toast(e.message) }
+      }
+      row.appendChild(renameBtn)
+      if (Number(a.limitedUntil) > Date.now()) {
+        var clearBtn = document.createElement('button')
+        clearBtn.className = 'ghost small'
+        clearBtn.textContent = '解除限额'
+        clearBtn.onclick = async function () {
+          try {
+            await api('/api/v1/dsweb/accounts/' + encodeURIComponent(a.id), {
+              method: 'PUT', body: JSON.stringify({ clearLimit: true }),
+            })
+            await loadUpDsStatus()
+            toast('已解除限额标记')
+          } catch (e) { toast(e.message) }
+        }
+        row.appendChild(clearBtn)
+      }
       if (a.isDefault) {
         var badge = document.createElement('span')
         badge.className = 'ds-badge same'
@@ -2110,10 +2155,11 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       rank.textContent = String(index + 1)
       row.appendChild(rank)
 
+      var isWeb = u.source === 'dsweb'
       var ico = document.createElement('div')
-      ico.className = 'up-ico ' + (u.source === 'dsh' ? 'dsh' : 'api') + (low ? ' low' : '')
-      ico.innerHTML = uiIcon(low ? 'warn' : (u.source === 'dsh' ? 'dsh' : 'api'))
-      ico.title = low ? '余额低于阈值' : (u.source === 'dsh' ? 'DSH 账号' : 'API 上游')
+      ico.className = 'up-ico ' + (u.source === 'dsh' || isWeb ? 'dsh' : 'api') + (low ? ' low' : '')
+      ico.innerHTML = uiIcon(low ? 'warn' : (u.source === 'dsh' || isWeb ? 'dsh' : 'api'))
+      ico.title = low ? '余额低于阈值' : (u.source === 'dsh' ? 'DSH 账号' : isWeb ? 'DS 网页账号' : 'API 上游')
       row.appendChild(ico)
 
       var main = document.createElement('div')
@@ -2123,8 +2169,15 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       name.appendChild(document.createTextNode(u.name || '(未命名)'))
       var kind = document.createElement('span')
       kind.className = 'pill'
-      kind.textContent = u.source === 'dsh' ? 'DSH 账号' : 'API'
+      kind.textContent = u.source === 'dsh' ? 'DSH 账号' : isWeb ? 'DS 网页' : 'API'
       name.appendChild(kind)
+      if (isWeb && Number(u.limitedUntil) > Date.now()) {
+        var lim = document.createElement('span')
+        lim.className = 'pill bad'
+        lim.textContent = '限额中'
+        lim.title = (u.limitedReason || '额度用完') + ' · 恢复 ' + new Date(Number(u.limitedUntil)).toLocaleString()
+        name.appendChild(lim)
+      }
       if (!u.enabled) {
         var off = document.createElement('span')
         off.className = 'pill bad'
@@ -2155,6 +2208,10 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       meta.className = 'up-meta'
       var bits = []
       if (u.source === 'api' && u.baseUrl) bits.push(u.baseUrl)
+      if (isWeb) {
+        bits.push('聊天 + 文件解析 + 网页搜索（一体）')
+        if (Number(u.limitedUntil) > Date.now()) bits.push('限额至 ' + new Date(Number(u.limitedUntil)).toLocaleString())
+      }
       if (u.source === 'dsh') bits.push('状态 ' + (u.status || 'unknown'))
       bits.push('优先级 ' + u.priority)
       if (minBalance > 0) bits.push('阈值 ' + minBalance)
@@ -2169,9 +2226,10 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       main.appendChild(meta)
       row.appendChild(main)
 
-      // 余额阈值：DSH 实时可查；API 上游用「刷新」后的缓存余额判断
+      // 余额阈值：DSH 实时可查；API 上游用「刷新」后的缓存余额判断；DS 网页账号没有余额概念
       var th = document.createElement('label')
       th.className = 'up-thresh'
+      th.style.display = isWeb ? 'none' : ''
       th.appendChild(document.createTextNode('阈值'))
       var inp = document.createElement('input')
       inp.type = 'number'
@@ -2183,7 +2241,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         patchUp(u, { minBalance: Number(inp.value) || 0 })
       }
       th.appendChild(inp)
-      row.appendChild(th)
+      if (!isWeb) row.appendChild(th)
 
       var acts = document.createElement('div')
       acts.className = 'up-acts'
@@ -2204,6 +2262,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       refresh.innerHTML = uiIcon('refresh') + '<span>余额</span>'
       refresh.title = u.source === 'dsh' ? '刷新 DSH 资料与余额' : '查询 API Key 余额并写入缓存'
       refresh.onclick = function () { refreshUp(u) }
+      if (isWeb) refresh.classList.add('hidden')
       var rename = document.createElement('button')
       rename.className = 'ghost small'
       rename.innerHTML = uiIcon('edit') + '<span>改名</span>'
@@ -2216,7 +2275,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       del.className = 'ghost small'
       del.innerHTML = uiIcon('trash') + '<span>删除</span>'
       del.onclick = function () { removeUp(u) }
-      acts.appendChild(up); acts.appendChild(down); acts.appendChild(refresh)
+      acts.appendChild(up); acts.appendChild(down)
+      if (!isWeb) acts.appendChild(refresh)
       if (u.source === 'api') {
         var test = document.createElement('button')
         test.className = 'ghost small'
@@ -3891,7 +3951,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     if (!prefs || dsAsyncLoaded) return
     dsAsyncLoaded = true
     if ($('dsAsyncEnabled')) $('dsAsyncEnabled').checked = Boolean(prefs.enabled)
-    if ($('dsAsyncSec')) $('dsAsyncSec').value = Number(prefs.intervalSec) || 5
+    if ($('dsAsyncSec')) $('dsAsyncSec').value = Number(prefs.intervalSec) || 120
   }
 
   var renderDsAccounts = function () {
@@ -3922,7 +3982,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       $('dsAccountInfo').textContent = acc
         ? (acc.account ? acc.account + ' · ' : '') +
           '上次拉取：' + (acc.lastSyncAt ? dsTime(acc.lastSyncAt) : '从未') +
-          (acc.activeJob ? ' · 任务运行中' : '')
+          (acc.activeJob ? ' · 任务运行中' : '') +
+          (Number(acc.limitedUntil) > Date.now() ? ' · 限额中至 ' + dsTime(acc.limitedUntil) : '')
         : '还没有账号，去「上游接口 → 登录 DS 账号」添加'
     }
     if (acc) fillDsSchedule(acc.schedule)
@@ -4036,12 +4097,12 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         method: 'PUT',
         body: JSON.stringify({
           enabled: $('dsAsyncEnabled').checked,
-          intervalSec: Number($('dsAsyncSec').value) || 5,
+          intervalSec: Number($('dsAsyncSec').value) || 120,
         }),
       })
       dsAsyncLoaded = true
       if ($('dsAsyncEnabled')) $('dsAsyncEnabled').checked = Boolean(saved.enabled)
-      if ($('dsAsyncSec')) $('dsAsyncSec').value = Number(saved.intervalSec) || 5
+      if ($('dsAsyncSec')) $('dsAsyncSec').value = Number(saved.intervalSec) || 120
       toast(saved.enabled ? '异步拉取已开启' : '异步拉取已关闭')
     } catch (e) { toast(e.message) }
   }

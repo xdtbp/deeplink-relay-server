@@ -25,11 +25,17 @@ import {
 } from './capabilities.mjs'
 import { tokenCapabilities } from './auth.mjs'
 import { handleDsWebChat } from './dsweb-proxy.mjs'
+import { probeQuota } from './dsweb.mjs'
 import { readSetting } from './settings.mjs'
 import { SecretBox } from './crypto.mjs'
 import { isTranscribable, sessionIdOf, parseRequestMessages, parseReplyDetailed, transcribe } from './transcript.mjs'
 
 const PROXY_PREFIX = '/api/v1/proxy'
+
+/** 官方限额/限流的统一识别：HTTP 429、业务码或文案 */
+const QUOTA_RE = /(限额|上限|额度|次数|频率|过于频繁|稍后再试|rate.?limit|too many|quota|exceeded)/i
+const isQuotaError = (error) =>
+  error?.status === 429 || error?.quota === true || QUOTA_RE.test(String(error?.message ?? ''))
 
 const HOP_BY_HOP = new Set([
   'host',
@@ -426,22 +432,20 @@ export async function handleProxy(req, res, url, auth, store, deps) {
     return fail(req, res, 403, 'path_not_allowed', `该路径不允许经中继转发：${path}`)
   }
 
-  // DS 网页账号：只接管聊天协议，其它接口继续走正常上游
+  // DS 网页账号：作为特殊上游，只承载聊天（文件解析与网页搜索随聊天一起走）
   const chatPath = /\/chat\/completions$/.test(path) || /\/messages$/.test(path)
+  const wanted = String(req.headers['x-relay-upstream'] ?? '').trim()
+  const accountHeader = String(req.headers['x-relay-dsweb-account'] ?? '').trim()
+  const dsCandidates = store.listDsWebCandidates(auth.user.id)
+  const dsWebWanted = Boolean(
+    accountHeader ||
+    wanted === 'dsweb' ||
+    dsCandidates.some((row) => row.upstream_id === wanted)
+  )
   if (chatPath) {
-    const wanted = String(req.headers['x-relay-upstream'] ?? '').trim()
-    const accountHeader = String(req.headers['x-relay-dsweb-account'] ?? '').trim()
-    // 指定账号优先；没指定就用默认账号
-    const webAccount = accountHeader
-      ? store.getDsWebAccount(auth.user.id, accountHeader) ?? store.getDefaultDsWebAccount(auth.user.id)
-      : store.getDefaultDsWebAccount(auth.user.id)
-    let useWeb = wanted === 'dsweb' || Boolean(accountHeader)
-    // 连接了 DS 网页账号时，聊天默认走它（语音/文件等仍走正常上游）；
-    // 想强制走 API 上游时带 x-relay-upstream: <上游 id> 即可。
-    if (!wanted && !req.headers['x-relay-dsh'] && webAccount?.token_enc && readSetting(store, 'dswebDefaultChat') !== false) {
-      useWeb = true
-    }
-    if (useWeb) {
+    const allowByDefault = !wanted && !accountHeader && !req.headers['x-relay-dsh'] &&
+      readSetting(store, 'dswebDefaultChat') !== false
+    if (dsWebWanted || (allowByDefault && dsCandidates.length)) {
       const chunks = []
       let size = 0
       for await (const chunk of req) {
@@ -455,16 +459,72 @@ export async function handleProxy(req, res, url, auth, store, deps) {
       } catch {
         return fail(req, res, 400, 'invalid_json', '请求体不是合法 JSON')
       }
-      let token = ''
-      try {
-        token = webAccount?.token_enc ? SecretBox.open(webAccount.token_enc, `dsweb:${auth.user.id}`) : ''
-      } catch {
-        token = ''
+
+      // 从指定账号开始，按优先级依次尝试；限额的跳过
+      let start = 0
+      if (accountHeader) {
+        const idx = dsCandidates.findIndex((row) => row.account_id === accountHeader)
+        start = idx >= 0 ? idx : 0
+      } else if (wanted && wanted !== 'dsweb') {
+        const idx = dsCandidates.findIndex((row) => row.upstream_id === wanted)
+        start = idx >= 0 ? idx : 0
       }
-      if (!token) return fail(req, res, 400, 'not_connected', '还没有连接 DeepSeek 网页账号')
-      await handleDsWebChat({ req, res, store, userId: auth.user.id, token, path, body })
-      return
+      const now = Date.now()
+      const usable = dsCandidates.slice(start).filter((row) => !Number(row.limited_until) || Number(row.limited_until) <= now)
+      if (!usable.length) {
+        const until = dsCandidates.slice(start).reduce((min, row) => {
+          const t = Number(row.limited_until) || 0
+          return t && (!min || t < min) ? t : min
+        }, 0)
+        return fail(req, res, 429, 'dsweb_limited',
+          until ? `DS 网页账号都在限额中，最早 ${new Date(until).toLocaleString()} 恢复` : '没有可用的 DS 网页账号')
+      }
+
+      const cooldownMin = Math.min(1440, Math.max(5, Number(readSetting(store, 'dswebCooldownMin')) || config.dsweb.cooldownMin))
+      let lastError = null
+      for (const row of usable) {
+        let token = ''
+        try {
+          token = SecretBox.open(row.token_enc, `dsweb:${auth.user.id}`)
+        } catch {
+          token = ''
+        }
+        if (!token) continue
+        try {
+          await handleDsWebChat({
+            req, res, store, userId: auth.user.id, token, path, body,
+            accountId: row.account_id, accountName: row.name,
+          })
+          // 对话完顺手探一次限额，对应「刷新页面就能看到」
+          void probeQuota(token).then((probe) => {
+            if (probe?.limited) {
+              store.markDsWebLimited(row.account_id, Date.now() + cooldownMin * 60_000, probe.reason || '额度用完')
+            }
+          }).catch(() => {})
+          return
+        } catch (error) {
+          lastError = error
+          // 已经写出响应头就没法换账号了，只能把错误交给流
+          if (res.headersSent) return
+          // 请求本身有问题时换账号也没用
+          if (error?.status === 400 || error?.status === 413) throw error
+          const tokenBroken = error?.status === 401 || error?.status === 403 || /令牌|token|未登录|登录/i.test(String(error?.message ?? ''))
+          if (isQuotaError(error) || tokenBroken) {
+            const reason = String(error.message || (tokenBroken ? '令牌失效' : '限额')).slice(0, 200)
+            store.markDsWebLimited(row.account_id, Date.now() + cooldownMin * 60_000, reason)
+            log.warn('proxy.dsweb_switch', { account: row.account_id, reason })
+          }
+          // 其它错误（网络/网关/协议）也继续试下一个账号
+          continue
+        }
+      }
+      const quota = lastError && (isQuotaError(lastError) || lastError.status === 429)
+      return fail(req, res, quota ? 429 : 502, quota ? 'dsweb_limited' : 'dsweb_failed',
+        lastError?.message || 'DS 网页账号都不可用')
     }
+  } else if (dsWebWanted) {
+    // 聊天、文件解析、网页搜索必须一起用：不允许把 DS 网页上游拆开单独调
+    return fail(req, res, 400, 'dsweb_chat_only', 'DS 网页上游只提供聊天（文件解析与网页搜索随聊天一起），不能单独调用该路径')
   }
 
   // 续推快路径：断线重连时不碰上游，直接从帧缓冲接回，避免重复计费。

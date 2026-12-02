@@ -778,10 +778,13 @@ const upstreamRoutes = async (req, res, url, ctx, auth) => {
   if (url.pathname === '/api/v1/upstreams/all' && req.method === 'GET') {
     if (!guardAdmin(req, res, auth)) return
     const rows = store.listAllUpstreams(auth.user.id)
+    const dsAccounts = new Map(store.listDsWebAccounts(auth.user.id).map((acc) => [acc.id, acc]))
     json(req, res, 200, {
       upstreams: rows.map((row) => {
         const money = row.source === 'dsh'
           ? dshBalanceInfo(row)
+          : row.kind === 'dsweb'
+          ? { balance: null, currency: '', checkedAt: 0, error: '', wallets: [] }
           : {
               balance: asMoney(row.balance),
               currency: String(row.balance_currency || '').toUpperCase(),
@@ -789,10 +792,16 @@ const upstreamRoutes = async (req, res, url, ctx, auth) => {
               error: String(row.balance_error || ''),
               wallets: [],
             }
+        const dsAccount = row.kind === 'dsweb' ? dsAccounts.get(String(row.id).replace(/^dsweb_/, '')) : null
         return {
           id: row.id,
           name: row.name,
-          source: row.source,
+          source: row.kind === 'dsweb' ? 'dsweb' : row.source,
+          kind: row.kind || 'deepseek',
+          accountId: dsAccount?.id ?? '',
+          account: dsAccount?.account ?? '',
+          limitedUntil: Number(dsAccount?.limited_until) || 0,
+          limitedReason: dsAccount?.limited_reason ?? '',
           priority: Number(row.priority ?? 100),
           minBalance: Number(row.min_balance ?? 0),
           // DSH 账号的 status 为 ok/expired/error；只有明确的失效状态才算停用
@@ -838,8 +847,11 @@ const upstreamRoutes = async (req, res, url, ctx, auth) => {
   if (upSingle && (req.method === 'PATCH' || req.method === 'DELETE')) {
     if (!guardAdmin(req, res, auth)) return
     const id = decodeURIComponent(upSingle[1])
+    const current = store.getUpstream(id)
     if (req.method === 'DELETE') {
-      const removed = store.deleteUpstream(id)
+      const removed = current?.kind === 'dsweb'
+        ? store.deleteDsWebAccount(auth.user.id, String(id).replace(/^dsweb_/, ''))
+        : store.deleteUpstream(id)
       if (!removed) {
         fail(req, res, 404, 'not_found', '上游不存在')
         return
@@ -864,6 +876,10 @@ const upstreamRoutes = async (req, res, url, ctx, auth) => {
     if (!updated) {
       fail(req, res, 404, 'not_found', '上游不存在')
       return
+    }
+    if (current?.kind === 'dsweb' && patch.name) {
+      // DS 网页上游的名字就是账号备注，两边保持一致
+      store.updateDsWebAccount(auth.user.id, String(id).replace(/^dsweb_/, ''), { label: patch.name })
     }
     store.audit(auth.user.id, 'upstream.update', id, JSON.stringify(patch).slice(0, 80), clientIp(req))
     // 兼容旧客户端：PATCH 的响应要带回更新后的上游视图

@@ -97,6 +97,17 @@ export const SETTING_DEFS = [
     hint: '每条会话之间的等待时间；官方限流时调大',
   },
   {
+    key: 'dswebCooldownMin',
+    label: 'DS 限额冷却',
+    type: 'number',
+    group: 'advanced',
+    fallback: () => config.dsweb.cooldownMin,
+    min: 5,
+    max: 1440,
+    unit: '分钟',
+    hint: '命中限额后暂停该账号这么久；期间的请求自动切到下一个 DS 账号',
+  },
+  {
     key: 'dswebDefaultChat',
     label: '聊天默认走 DS 网页账号',
     type: 'bool',

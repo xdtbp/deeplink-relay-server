@@ -62,7 +62,7 @@ RELAY_PORT=8443 node src/server.mjs
 | 会话解析 | 抄写时保留**思考过程、附件（图片/文件元数据+归档）、联网搜索块、AI 正文**；WebUI 按块渲染，思考默认折叠 |
 | 批量导出 | `GET /api/v1/sync/export`：一页 50 条完整 payload + 附件下载票据，游标按会话 id 续传；可选 NDJSON 流式。1474 会话约 30 次请求（原先约 1475 次），服务端解码约 0.4 秒 |
 | 官方聊天记录 | 「数据同步 → 官方聊天记录」左功能/右列表：先翻完整远端列表并按标题+时间标记「本地没有 / 有更新」；支持拉取可同步/选中/全量，**附件原件一起下载归档**；每个 DS 账号独立定时；可选「异步拉取（全局）」按自定义秒数排队首次拉取 |
-| DS 多账号 | 「上游接口 → 登录 DS 账号」可连多个网页账号：新增/备注/设默认/删除；「数据同步」里选择用哪个账号同步；聊天转发可用请求头 `x-relay-dsweb-account` 指定账号 |
+| DS 多账号 / 特殊上游 | 每个 DS 网页账号自动成为一个 `kind=dsweb` 上游，参与优先级排序、可改名/启停；聊天按顺序调用，限额/令牌失效自动切下一个；只承载聊天，文件解析与网页搜索随聊天一起，不能单独调用 |
 | DS 网页账号转发 | 登录 DS 网页账号后，聊天默认走 Web 协议（文字 + 图片/文档附件，实验性），优先于 API 上游；语音/文件解析/工具仍走 API |
 | 语音（实验） | `GET /api/v1/dsweb/voice/voices` 列官方音色；`POST /api/v1/dsweb/voice/asr` 接受 16k PCM/WAV 走 App 的 `/api/v0/asr/ws`；未用真实人声验证 |
 | 导出官方格式 | `GET /api/v1/export/deepseek.zip` 流式导出 `deepseek_data-*.zip`（format v3，含附件原件），可直接导入官方客户端 |
@@ -150,6 +150,7 @@ RELAY_PORT=8443 node src/server.mjs
 | `RELAY_DSWEB_FILES_BASE` | `https://files.deepseek.com/api` | 附件原件服务；拉取时按 `signed_path` + `ty=p/r` 下载 |
 | `RELAY_DSWEB_CONCURRENCY` | `2` | 拉取并发 |
 | `RELAY_DSWEB_INTERVAL_MS` | `300` | 每条之间的间隔，避免官方限流 |
+| `RELAY_DSWEB_COOLDOWN_MIN` | `30` | 命中限额后暂停该账号多久（分钟） |
 | `RELAY_UPDATE_CHECK` | `1` | 是否检查新版本；`0` 完全关闭 |
 | `RELAY_UPDATE_REPO` | `xdtbp/DaFeiYu-relay-server` | GitHub 仓库（`owner/repo`） |
 | `RELAY_UPDATE_TOKEN` | 空 | 仓库私有时的只读令牌（Releases: Read）；公开后无需配置 |
@@ -450,6 +451,7 @@ npm run test:export      # 批量导出分页 + 附件票据 + NDJSON
 npm run test:export-deepseek  # 官方格式导出 + ZIP 写入器 + 回灌
 npm run test:dsweb       # 官方账号：多账号 / 差异 / 合并 / 附件 / 定时 / 异步队列（本地 mock）
 npm run test:voice       # 语音实验接口（本地 mock WebSocket）
+npm run test:failover    # DS 账号限额标记与自动切换
 ```
 
 代理/SSE 测试需要先启动假上游与两个实例：
