@@ -115,6 +115,14 @@ try {
     }
   })
 
+  console.log('非聊天接口')
+  const models = await call('/api/v1/proxy/models')
+  await check('提示可读错误而不是“上游地址不合法”', () => {
+    assert.equal(models.status, 400)
+    assert.equal(models.data.code, 'dsweb_chat_only')
+    assert.ok(!/上游地址不合法/.test(String(models.data.error || '')), models.data.error)
+  })
+
   console.log('冷却期内直接拒绝')
   const hitsBefore = createHits
   const second = await call('/api/v1/proxy/v1/chat/completions', {

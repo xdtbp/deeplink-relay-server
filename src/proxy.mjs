@@ -34,6 +34,15 @@ const PROXY_PREFIX = '/api/v1/proxy'
 
 /** 官方限额/限流的统一识别：HTTP 429、业务码或文案 */
 const QUOTA_RE = /(限额|上限|额度|次数|频率|过于频繁|稍后再试|rate.?limit|too many|quota|exceeded)/i
+/** DS 网页额度每天凌晨 1 点重置（本机时区） */
+const nextQuotaReset = () => {
+  const now = new Date()
+  const target = new Date(now)
+  target.setHours(1, 0, 0, 0)
+  if (target.getTime() <= now.getTime()) target.setDate(target.getDate() + 1)
+  return target.getTime()
+}
+
 const isQuotaError = (error) =>
   error?.status === 429 || error?.quota === true || QUOTA_RE.test(String(error?.message ?? ''))
 
@@ -486,7 +495,7 @@ export async function handleProxy(req, res, url, auth, store, deps) {
           until ? `DS 网页账号都在限额中，最早 ${new Date(until).toLocaleString()} 恢复` : '没有可用的 DS 网页账号')
       }
 
-      const cooldownMin = Math.min(1440, Math.max(5, Number(readSetting(store, 'dswebCooldownMin')) || config.dsweb.cooldownMin))
+      const quotaUntil = nextQuotaReset()
       let lastError = null
       for (const row of usable) {
         let token = ''
@@ -504,7 +513,7 @@ export async function handleProxy(req, res, url, auth, store, deps) {
           // 对话完顺手探一次限额，对应「刷新页面就能看到」
           void probeQuota(token).then((probe) => {
             if (probe?.limited) {
-              store.markDsWebLimited(row.account_id, Date.now() + cooldownMin * 60_000, probe.reason || '额度用完')
+              store.markDsWebLimited(row.account_id, quotaUntil, probe.reason || '今日额度用完')
             }
           }).catch(() => {})
           return
@@ -516,8 +525,9 @@ export async function handleProxy(req, res, url, auth, store, deps) {
           if (error?.status === 400 || error?.status === 413) throw error
           const tokenBroken = error?.status === 401 || error?.status === 403 || /令牌|token|未登录|登录/i.test(String(error?.message ?? ''))
           if (isQuotaError(error) || tokenBroken) {
-            const reason = String(error.message || (tokenBroken ? '令牌失效' : '限额')).slice(0, 200)
-            store.markDsWebLimited(row.account_id, Date.now() + cooldownMin * 60_000, reason)
+            const reason = String(error.message || (tokenBroken ? '令牌失效' : '今日额度用完')).slice(0, 200)
+            // 限额按天重置；令牌问题给 1 小时后重试的机会
+            store.markDsWebLimited(row.account_id, tokenBroken && !isQuotaError(error) ? Date.now() + 3600_000 : quotaUntil, reason)
             log.warn('proxy.dsweb_switch', { account: row.account_id, reason })
           }
           // 其它错误（网络/网关/协议）也继续试下一个账号
@@ -562,7 +572,20 @@ export async function handleProxy(req, res, url, auth, store, deps) {
     }
   }
 
-  const upstreamRow = resolveUpstream(req, store)
+  let upstreamRow = resolveUpstream(req, store)
+  if (upstreamRow?.kind === 'dsweb') {
+    const explicit = String(req.headers['x-relay-upstream'] ?? '').trim()
+    // 显式指定 DS 网页上游却调用非聊天接口：明确拒绝，不偷偷换
+    if (explicit) {
+      return fail(req, res, 400, 'dsweb_chat_only', 'DS 网页上游只提供聊天（文件解析与网页搜索随聊天一起），不能单独调用该路径')
+    }
+    // 默认上游是 DS 网页账号：这类接口它接不了，自动落到下一个 API 上游
+    const fallback = store.listUpstreams().find((row) => row.enabled && row.kind !== 'dsweb')
+    if (!fallback) {
+      return fail(req, res, 400, 'dsweb_chat_only', '当前只有 DS 网页上游；该接口需要再配置一个 API 上游')
+    }
+    upstreamRow = fallback
+  }
   let baseUrl
   try {
     baseUrl = await assertSafeUpstream(upstreamRow.base_url)

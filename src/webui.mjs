@@ -2263,6 +2263,12 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       refresh.title = u.source === 'dsh' ? '刷新 DSH 资料与余额' : '查询 API Key 余额并写入缓存'
       refresh.onclick = function () { refreshUp(u) }
       if (isWeb) refresh.classList.add('hidden')
+      var toggle = document.createElement('button')
+      toggle.className = 'ghost small'
+      toggle.textContent = u.enabled ? '停用' : '启用'
+      toggle.title = isWeb ? '停用后仍可同步聊天记录，但不会参与聊天转发' : '停用后不参与转发'
+      toggle.onclick = function () { patchUp(u, { enabled: !u.enabled }) }
+      if (u.source !== 'dsh') acts.appendChild(toggle)
       var rename = document.createElement('button')
       rename.className = 'ghost small'
       rename.innerHTML = uiIcon('edit') + '<span>改名</span>'
@@ -2315,6 +2321,11 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
             priority: patch.priority,
             minBalance: patch.minBalance,
           }),
+        })
+      }
+      if (patch.enabled !== undefined) {
+        await api('/api/v1/upstreams/' + encodeURIComponent(u.id), {
+          method: 'PATCH', body: JSON.stringify({ enabled: Boolean(patch.enabled) }),
         })
       }
       if (patch.name !== undefined) {
@@ -3802,10 +3813,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                 var det = document.createElement('details')
                 det.className = 'tool-search'
                 var sum = document.createElement('summary')
-                var queryText = plainText(b.query || b.queries)
                 sum.textContent = (b.type === 'image_search' ? '图片搜索' : '联网搜索')
                   + ' · ' + results.length + ' 条结果'
-                  + (queryText ? '：' + queryText : '')
                 det.appendChild(sum)
                 var list = document.createElement('div')
                 list.className = 'tool-search-list'

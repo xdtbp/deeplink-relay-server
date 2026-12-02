@@ -619,8 +619,11 @@ chat_sessions/{id}_files/...   附件原件
 对 `dsweb` 上游调用非聊天路径会返回 `400 dsweb_chat_only`，不会把文件解析或搜索拆到别的上游。
 
 聊天时按上游优先级依次尝试；命中限额 / 令牌失效 / 网关错误会自动换下一个账号，
-全部不可用才返回 `429 dsweb_limited`（或 `502 dsweb_failed`）。命中限额后该账号冷却
-`dswebCooldownMin` 分钟（默认 30）；重新登录或 `PUT /accounts/:id { "clearLimit": true }` 可提前解除。
+全部不可用才返回 `429 dsweb_limited`（或 `502 dsweb_failed`）。网页版额度**每天凌晨 1 点重置**，
+命中限额后该账号会一直标记到下一个 01:00；重新登录或 `PUT /accounts/:id { "clearLimit": true }` 可提前解除。
+
+DS 上游可以在「已配置的上游」里**停用**：停用后只保留官方聊天记录的同步能力，不再参与聊天转发；
+非聊天接口不会落到它身上（默认上游是 DS 时会自动改用下一个 API 上游）。
 
 文件解析与网页搜索：随聊天一起走 Web 协议——请求里带 `search_enabled` / `web_search` /
 `tools[].type` 含 `search` 时开启联网；图片与文档以 base64 上传后通过 `ref_file_ids` 引用。
@@ -1477,6 +1480,8 @@ await relayFetch(server, '/api/v1/sync/ack', {
 ---
 
 ## 13. 版本与变更
+
+- `v2.13.2`：修复客户端在默认上游是 DS 网页账号时提示「上游地址不合法」——非聊天接口会自动落到下一个已启用的 API 上游，显式指定 DS 时返回可读的 `dsweb_chat_only`；「已配置的上游」支持停用/启用（DS 账号停用后仍可同步聊天记录，但不参与转发）；联网搜索摘要只显示「N 条结果」，不再拼接查询词；DS 限额改为按天处理（每天 01:00 重置），移除冷却时间设置。
 
 - `v2.13.1`：修复联网搜索展示成 `[object Object]`——官方 `queries` / 结果字段有时是对象或数组，抽取与前端渲染都改为安全文本；移除「聊天默认走 DS 网页账号」开关，聊天严格按「已配置的上游」顺序调用（`defaultUpstream` 也改为纯优先级排序，不再让 `is_default` 插队）。
 

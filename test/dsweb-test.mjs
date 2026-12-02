@@ -214,6 +214,19 @@ try {
     assert.equal(hit.label, '工作号改名')
   })
 
+  console.log('停用 DS 上游')
+  await call('/api/v1/upstreams/' + encodeURIComponent(dsRow.id), {
+    method: 'PATCH', body: JSON.stringify({ enabled: false }),
+  })
+  const disabledList = await call('/api/v1/upstreams/all')
+  const disabledRow = disabledList.data.upstreams.find((row) => row.accountId === good.data.id)
+  await check('停用后上游标记为关闭', () => assert.equal(disabledRow.enabled, false))
+  const libWhileOff = await call('/api/v1/dsweb/library?refresh=1')
+  await check('停用不影响同步聊天记录', () => assert.equal(libWhileOff.status, 200))
+  await call('/api/v1/upstreams/' + encodeURIComponent(dsRow.id), {
+    method: 'PATCH', body: JSON.stringify({ enabled: true }),
+  })
+
   const asyncDefault = await call('/api/v1/dsweb/async')
   await check('异步拉取默认 120 秒', () => assert.equal(asyncDefault.data.intervalSec, 120))
 

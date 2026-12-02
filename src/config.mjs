@@ -200,8 +200,6 @@ export const config = {
      *   files.deepseek.com/api + signed_path + &ty=p（图片预览）/ &ty=r（原文件）
      */
     filesBase: str(process.env.RELAY_DSWEB_FILES_BASE, 'https://files.deepseek.com/api').replace(/\/+$/, ''),
-    /** 命中限额后暂停该账号多久（分钟），期间自动切到下一个账号 */
-    cooldownMin: num(process.env.RELAY_DSWEB_COOLDOWN_MIN, 30),
   },
 
   /** 版本更新检查：只读远端元数据，不下载、不替换文件 */
