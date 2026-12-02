@@ -51,6 +51,7 @@
 | --- | --- | --- |
 | `GET` | `/api/v1/sync/state` | 同步概览：统计、游标、服务时间、分页上限 |
 | `GET` | `/api/v1/sync/index` | **索引同步**：全量会话摘要（标题/rev/时间），不含正文，不分页 |
+| `GET` | `/api/v1/sync/export` | **批量导出**：分页拉完整 payload + 附件票据，游标续传；支持 NDJSON 流式 |
 | `GET` | `/api/v1/sync/changes` | 增量变更流（`since`/`limit`），返回游标与 `hasMore` |
 | `POST` | `/api/v1/sync/ack` | 上报客户端已处理到的游标 |
 | `GET` | `/api/v1/sync/sessions` | 会话摘要分页列表（`limit`/`offset`） |
@@ -106,7 +107,8 @@
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
 | `POST` | `/api/v1/files/originals` | 上传附件原件 |
-| `GET` | `/api/v1/files/originals` | 列出附件 |
+| `GET` | `/api/v1/files/originals` | 列出附件（`limit` 默认 100，最大 5000） |
+| `POST` | `/api/v1/files/tickets` | 批量签下载票据（一次最多 500 个 id） |
 | `GET` | `/api/v1/files/originals/:id/url` | 换取签名下载地址（`type=download`） |
 | `DELETE` | `/api/v1/files/originals/:id` | 删除附件 |
 | `GET` | `/api/v1/files/content` | 凭票据取文件内容（公开） |

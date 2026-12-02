@@ -379,9 +379,43 @@ export class Store {
   }
 
   listAppFiles(userId, limit = 100) {
+    const n = Math.min(5000, Math.max(1, Number(limit) || 100))
     return this.#stmt(
       'SELECT id, sha256, size, mime, name, is_image, created_at FROM app_files WHERE user_id = ? AND deleted = 0 ORDER BY created_at DESC LIMIT ?'
-    ).all(userId, limit)
+    ).all(userId, n)
+  }
+
+  /** 批量取附件元数据：导出时一页只查一次，避免每条附件一次往返 */
+  appFilesByIds(userId, ids) {
+    const unique = [...new Set((ids ?? []).filter((id) => typeof id === 'string' && id))]
+    const rows = []
+    // SQLite 变量上限通常 999，按 400 分块留出余量
+    for (let i = 0; i < unique.length; i += 400) {
+      const chunk = unique.slice(i, i + 400)
+      const marks = chunk.map(() => '?').join(',')
+      rows.push(
+        ...this.#stmt(
+          `SELECT id, size, mime, name, is_image FROM app_files
+           WHERE user_id = ? AND deleted = 0 AND id IN (${marks})`
+        ).all(userId, ...chunk)
+      )
+    }
+    return rows
+  }
+
+  /**
+   * 导出用分页：按主键 id 升序做 keyset 扫描。
+   * 不用 updated_at，是因为导出期间会话被修改会移动位置，导致漏读或重复；
+   * id 不可变，断点续传天然稳定，也直接走 (user_id, id) 主键。
+   */
+  exportSessionsAfter(userId, afterId, limit = 50) {
+    const n = Math.min(1000, Math.max(1, Number(limit) || 50))
+    return this.#stmt(
+      `SELECT id, rev, updated_at, title, pinned, size, payload, encoding
+       FROM sessions
+       WHERE user_id = ? AND deleted = 0 AND id > ?
+       ORDER BY id ASC LIMIT ?`
+    ).all(userId, String(afterId ?? ''), n)
   }
 
   syncAppFileRefs(userId, sessionId, fileIds) {

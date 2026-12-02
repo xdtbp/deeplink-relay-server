@@ -500,6 +500,92 @@ x-request-id, idempotency-key
 - 解压后的文本按 `id:rev` 缓存在内存（上限 `RELAY_SEARCH_CACHE_CHARS`，默认 2400 万字符），
   重复搜索不再解压，1500 条会话约 130ms。
 
+### `GET /api/v1/sync/export`（批量导出）
+
+新设备首次迁移用：**一页多条会话的完整 payload + 附件下载票据**，替代「1 次索引 + 每条一次
+`/sync/sessions/:id`」的逐条拉取。1474 条会话约 30 页、服务端解码约 0.4 秒。
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `cursor` | 空 | 上一页返回的 `cursor`，原样带回；空表示从头开始 |
+| `limit` | `50` | 每页会话数，最大 `200` |
+| `maxBytes` | `8388608` | 每页解码后字节上限（64KB–32MB）。至少返回 1 条，所以超大单条不会卡住游标 |
+| `withFiles` | `1` | `0` 只导文字，不签票据、不返回 `files` |
+| `format` | `json` | `ndjson` 时按行流式输出（gzip），适合边收边写库 |
+
+```json
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "chat_1003",
+      "rev": 7,
+      "updatedAt": 1795840000000,
+      "title": "帮我看看发票",
+      "pinned": false,
+      "size": 18342,
+      "payload": { "title": "帮我看看发票", "messages": [{ "role": "user", "content": "…" }] },
+      "files": [
+        {
+          "id": "file_8bda54a14c754ab8",
+          "name": "receipt.webp",
+          "mime": "image/webp",
+          "size": 94390,
+          "isImage": true,
+          "archived": true,
+          "expiresAt": 1795841800000,
+          "url": "/api/v1/files/content?file_id=file_8bda…&p=…&t=1795841800000&ty=r"
+        }
+      ],
+      "unreadable": false
+    }
+  ],
+  "cursor": "djE6Y2hhdF8xMDAz",
+  "hasMore": true,
+  "count": 50,
+  "bytes": 812345,
+  "total": 1474,
+  "fileTtlMs": 1800000,
+  "ms": 38
+}
+```
+
+- **游标按会话 `id` 升序**（不可变主键），导出期间有会话被修改也不会漏读/重复，断点续传直接带
+  `cursor` 继续。
+- `payload` 与 `/sync/sessions/:id` 返回的完全一致（含思考、联网搜索、附件元数据）。
+- 附件票据已写进 `messages[].files[].url`，同时汇总到 `files[]`；`ty=r` 表示下载（`Content-Disposition: attachment`）。
+  `archived:false` 表示归档里没有原件（旧占位或已删除），客户端不要重试。
+- 票据默认 30 分钟有效（`RELAY_FILES_TOKEN_TTL_MS`）；导出很久时才需要重新签。
+- `unreadable:true` 表示该条 payload 解码失败，条目仍返回，避免客户端误以为数据完整。
+- `format=ndjson`：首行 `{"type":"meta"}`，中间每行 `{"type":"session",...}`，末行 `{"type":"end","cursor":…,"hasMore":…}`；
+  响应带 `Content-Encoding: gzip`，客户端可边读边落库，内存占用与库大小无关。
+
+### `POST /api/v1/files/tickets`（批量签票）
+
+一次最多 **500** 个附件 id，避免逐个 `/files/originals/:id/url` 往返。
+
+```json
+{ "ids": ["file_a", "file_b"], "type": "download" }
+```
+
+```json
+{
+  "files": [
+    { "id": "file_a", "name": "a.png", "mime": "image/png", "size": 1024, "isImage": true,
+      "archived": true, "expiresAt": 1795841800000, "url": "/api/v1/files/content?…&ty=r" },
+    { "id": "file_b", "archived": false }
+  ],
+  "ttlMs": 1800000
+}
+```
+
+`type` 省略或 `inline` 时票据用于内联展示，`download` 用于保存原件。不存在的 id 不会报错，
+只返回 `archived:false`。
+
+### `GET /api/v1/files/originals`（附件列表）
+
+`limit` 默认 `100`，最大 `5000`，按上传时间倒序。此前固定返回 100 条，附件多于 100 个时列表不完整。
+
 ---
 
 ## 4.1 同步分页
@@ -1181,6 +1267,7 @@ await relayFetch(server, '/api/v1/sync/ack', {
 
 ## 13. 版本与变更
 
+- `v2.8.0`：新增**批量导出** `GET /api/v1/sync/export`——按会话 id 游标分页，一页默认 50 条完整 payload，附件票据直接写进 `messages[].files[].url`，支持 `format=ndjson` 流式 gzip；实测 1509 条会话 31 页、服务端解码 440ms（原方案 1475 次请求）。新增 `POST /api/v1/files/tickets` 批量签票（一次 500 个）；`GET /api/v1/files/originals` 支持 `limit`（默认 100、最大 5000），修复附件超过 100 个时列表不全。
 - `v2.7.1`：**修复搜索漏结果**。正文提取从「content + blocks[].text」扩展到思考过程（`message.thinking` / `thinking` 块）、联网搜索的查询词/来源标题/摘要、嵌套工具结果、附件文件名——实测同一个词命中数最多差 3 倍；查询词改为按空白切分、全部命中（AND），`发票 报销` 这类多词查询不再要求连续短语；去掉 `sessionsForSearch` 隐式 5000 条上限（此前接口声称扫全部，实际只扫最近 5000），`truncated` 改为「库中还有更老的没扫到」；解压文本按 `id:rev` 缓存（上限 2400 万字符），重复搜索从约 700ms 降到约 130ms。新增 `RELAY_SEARCH_MAX_SCAN` / `RELAY_SEARCH_CACHE_CHARS`，测试 `npm run test:search`。
 - `v2.7.0`：新增**版本更新检查**——启动 1.5 秒后后台检查、长跑每 6 小时复查，控制台发现新版本时打印版本号与下载链接；WebUI「设置 → 版本更新」卡片展示当前/最新版本、发布时间、发布说明，管理员可强制刷新；新增 `GET /api/v1/system/update`（`?force=1` 仅管理员）。版本比较按 semver：数值段逐段比较、预发布按 semver 排序、支持 `v` 前缀与 `+build`，无法解析时视为相等（宁可不提醒也不误报）。只读远端元数据，不下载、不替换文件。版本号统一由 `package.json` 提供。
 - `v2.6.7`：新增**统一存储统计规则 `storage-accounting-v1`**——`GET /api/v1/storage` + WebUI「数据同步 → 存储占用」卡片；明确分层口径：聊天正文（`sessions.size` 原始 JSON 字节，**注意不是压缩后**）、附件按 `files/blobs` 物理去重字节（`app_files.size` 逻辑引用量单列，**不进合计**）、备份副本单列（`totalLive` 不含备份）。规则全文见 `docs/STORAGE-RULE.md`。

@@ -1,6 +1,6 @@
 {
   "name": "dafeiyu-relay",
-  "version": "2.7.1",
+  "version": "2.8.0",
   "private": true,
   "type": "module",
   "description": "中继服务器 v2：全接口转发 + 多端会话同步 + DSH 账号托管 + WebUI",
@@ -26,7 +26,8 @@
     "cert": "node scripts/gen-cert.mjs",
     "restore": "node scripts/restore.mjs",
     "test:update": "node test/update-test.mjs",
-    "test:search": "node test/search-test.mjs"
+    "test:search": "node test/search-test.mjs",
+    "test:export": "node test/export-test.mjs"
   },
   "dependencies": {
     "argon2": "^0.41.1"

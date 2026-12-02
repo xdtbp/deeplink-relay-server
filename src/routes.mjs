@@ -32,6 +32,7 @@ import { importArchive, openZipFile, listSessionEntries } from './archive-import
 import { describeSettings, writeSetting, readSetting, retentionPolicy } from './settings.mjs'
 import { cachedSessionText, collectSessionText, matchSession, tokenizeQuery } from './search.mjs'
 import { checkForUpdate } from './update.mjs'
+import { handleSyncExport } from './export.mjs'
 import {
   startLogin,
   completeLogin,
@@ -471,6 +472,12 @@ const deviceRoutes = async (req, res, url, ctx, auth) => {
 const syncRoutes = async (req, res, url, ctx, auth) => {
   const { store } = ctx
   const user = auth.user
+
+  // 批量导出：一页多条会话 + 附件票据，游标续传
+  if (url.pathname === '/api/v1/sync/export' && req.method === 'GET') {
+    await handleSyncExport(req, res, url, ctx, auth)
+    return
+  }
 
   if (url.pathname === '/api/v1/sync/state') {
     json(req, res, 200, {
@@ -1987,7 +1994,40 @@ const fileRoutes = async (req, res, url, ctx, auth) => {
   }
 
   if (url.pathname === `${base}/originals` && req.method === 'GET') {
-    json(req, res, 200, { files: ctx.store.listAppFiles(auth.user.id) })
+    const limit = url.searchParams.get('limit') ?? 100
+    json(req, res, 200, { files: ctx.store.listAppFiles(auth.user.id, limit) })
+    return
+  }
+
+  /**
+   * 批量签票据：一次最多 500 个 id，避免「一个文件一次 /url」的往返。
+   * 找不到 / 不属于当前用户的 id 会带 archived:false，客户端不必猜测。
+   */
+  if (url.pathname === `${base}/tickets` && req.method === 'POST') {
+    const body = await readJson(req, config.maxBody.json)
+    const ids = Array.isArray(body.ids) ? body.ids.filter((id) => typeof id === 'string').slice(0, 500) : []
+    if (!ids.length) {
+      fail(req, res, 400, 'invalid_request', 'ids 不能为空')
+      return
+    }
+    const type = body.type === 'download' ? 'r' : 'i'
+    const found = new Map(ctx.store.appFilesByIds(auth.user.id, ids).map((row) => [row.id, row]))
+    const files = ids.map((id) => {
+      const row = found.get(id)
+      if (!row) return { id, archived: false }
+      const ticket = archive.sign(auth.user.id, id, type)
+      return {
+        id,
+        name: row.name,
+        mime: row.mime,
+        size: row.size,
+        isImage: Boolean(row.is_image),
+        archived: true,
+        expiresAt: ticket.t,
+        url: `/api/v1/files/content?file_id=${encodeURIComponent(id)}&p=${ticket.p}&t=${ticket.t}&ty=${ticket.ty}`,
+      }
+    })
+    json(req, res, 200, { files, ttlMs: config.files.tokenTtlMs })
     return
   }
 
