@@ -197,6 +197,12 @@ try {
   }
   await check('已有会话被跳过', () => assert.ok(job.skipped >= 2))
 
+  console.log('登录任务')
+  const unknown = await call('/api/v1/dsweb/login/notexist000')
+  await check('未知登录任务返回 404', () => assert.equal(unknown.status, 404))
+  const cancelUnknown = await call('/api/v1/dsweb/login/notexist000/cancel', { method: 'POST', body: '{}' })
+  await check('取消未知任务返回 404', () => assert.equal(cancelUnknown.status, 404))
+
   console.log('断开')
   await call('/api/v1/dsweb/token', { method: 'DELETE' })
   const after = await call('/api/v1/dsweb/status')

@@ -9,6 +9,7 @@ import { config } from './config.mjs'
 import { SecretBox } from './crypto.mjs'
 import { fail, json, log, readJson } from './http.mjs'
 import { fetchRemoteConversation, listRemoteSessions, mergePayloads } from './dsweb.mjs'
+import { cancelBrowserLogin, loginStatus, startBrowserLogin } from './dsweb-login.mjs'
 
 const aad = (userId) => `dsweb:${userId}`
 const JOBS = new Map()
@@ -150,6 +151,34 @@ const runJob = async (job, ctx, token) => {
 export const handleDsWeb = async (req, res, url, ctx, auth) => {
   const { store } = ctx
   const userId = auth.user.id
+
+  if (url.pathname === '/api/v1/dsweb/login/start' && req.method === 'POST') {
+    try {
+      const id = await startBrowserLogin({ store, userId, dataDir: config.dataDir })
+      json(req, res, 202, { id })
+    } catch (error) {
+      fail(req, res, error?.status || 500, error?.code || 'login_failed', error?.message ?? '无法打开登录窗口')
+    }
+    return
+  }
+
+  const loginMatch = url.pathname.match(/^\/api\/v1\/dsweb\/login\/([A-Za-z0-9]+)$/)
+  if (loginMatch && req.method === 'GET') {
+    const status = loginStatus(loginMatch[1], userId)
+    if (!status) {
+      fail(req, res, 404, 'not_found', '登录任务不存在或已过期')
+      return
+    }
+    json(req, res, 200, status)
+    return
+  }
+
+  const cancelMatch = url.pathname.match(/^\/api\/v1\/dsweb\/login\/([A-Za-z0-9]+)\/cancel$/)
+  if (cancelMatch && req.method === 'POST') {
+    const ok = cancelBrowserLogin(cancelMatch[1], userId)
+    json(req, res, ok ? 200 : 404, ok ? { ok: true } : { error: '登录任务不存在', code: 'not_found' })
+    return
+  }
 
   if (url.pathname === '/api/v1/dsweb/status' && req.method === 'GET') {
     const { row, token } = getToken(store, userId)

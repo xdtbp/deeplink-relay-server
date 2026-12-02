@@ -1066,9 +1066,14 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                 </div>
               </div>
               <div id="dsLogin">
-                <label for="dsToken">userToken</label>
+                <div class="row" style="margin-bottom:6px">
+                  <button id="dsBrowserLogin">打开浏览器登录（推荐）</button>
+                  <button class="ghost hidden" id="dsBrowserCancel">取消登录</button>
+                </div>
+                <div class="hint" id="dsLoginState">会在这台电脑上打开一个独立的浏览器窗口，登录完成后自动回调，不需要手动复制令牌。</div>
+                <div class="meta" style="margin:14px 0 6px">或者手动粘贴 userToken</div>
                 <textarea id="dsToken" rows="3" placeholder="粘贴 chat.deepseek.com 的 userToken" style="width:100%;font-family:var(--mono,monospace);font-size:12px"></textarea>
-                <div class="hint">获取方式：登录 chat.deepseek.com → F12 → Console 执行 <span class="code" style="display:inline;padding:1px 4px">copy(JSON.parse(localStorage.userToken).value)</span> → 粘贴到这里。令牌只加密保存在本机，不会回显。</div>
+                <div class="hint">手动获取：登录 chat.deepseek.com → F12 → Console 执行 <span class="code" style="display:inline;padding:1px 4px">copy(JSON.parse(localStorage.userToken).value)</span> → 粘贴到这里。控制台显示 <span class="code" style="display:inline;padding:1px 4px">undefined</span> 是正常的，值已经在剪贴板。令牌只加密保存在本机，不会回显。</div>
                 <div class="row" style="margin-top:10px"><button id="dsConnect">连接账号</button></div>
               </div>
             </div>
@@ -3715,6 +3720,69 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     } catch (e) { toast(e.message) }
   }
 
+  var dsLoginJob = ''
+  var dsLoginTimer = null
+
+  var dsLoginBusy = function (busy) {
+    if ($('dsBrowserLogin')) $('dsBrowserLogin').disabled = Boolean(busy)
+    if ($('dsBrowserCancel')) $('dsBrowserCancel').classList.toggle('hidden', !busy)
+  }
+
+  var dsLoginPoll = function () {
+    if (dsLoginTimer) clearTimeout(dsLoginTimer)
+    dsLoginTimer = setTimeout(async function () {
+      if (!dsLoginJob) return
+      try {
+        var st = await api('/api/v1/dsweb/login/' + dsLoginJob)
+        if (st.status === 'waiting') {
+          setText('dsLoginState', '已打开浏览器窗口，请在其中完成 DeepSeek 登录…')
+          dsLoginPoll()
+          return
+        }
+        dsLoginJob = ''
+        dsLoginBusy(false)
+        if (st.status === 'done') {
+          setText('dsLoginState', '登录成功，账号已连接。')
+          toast('登录成功')
+          await loadDsWeb()
+          await loadDsSessions(false)
+        } else {
+          setText('dsLoginState', st.error || '登录未完成，请重试或手动粘贴令牌。')
+          toast(st.error || '登录未完成')
+        }
+      } catch (e) {
+        dsLoginJob = ''
+        dsLoginBusy(false)
+        setText('dsLoginState', '查询登录状态失败：' + e.message)
+      }
+    }, 1500)
+  }
+
+  var startDsBrowserLogin = async function () {
+    dsLoginBusy(true)
+    setText('dsLoginState', '正在打开浏览器…')
+    try {
+      var r = await api('/api/v1/dsweb/login/start', { method: 'POST', body: '{}' })
+      dsLoginJob = r.id
+      setText('dsLoginState', '已打开浏览器窗口，请在其中完成 DeepSeek 登录…')
+      dsLoginPoll()
+    } catch (e) {
+      dsLoginBusy(false)
+      setText('dsLoginState', e.message)
+      toast(e.message)
+    }
+  }
+
+  var cancelDsBrowserLogin = async function () {
+    if (!dsLoginJob) return
+    try {
+      await api('/api/v1/dsweb/login/' + dsLoginJob + '/cancel', { method: 'POST', body: '{}' })
+    } catch (e) { /* 任务可能已结束 */ }
+    dsLoginJob = ''
+    dsLoginBusy(false)
+    setText('dsLoginState', '已取消登录。')
+  }
+
   var switchSyncTab = function (name) {
     syncTab = name
     document.querySelectorAll('#syncTabs button').forEach(function (b) {
@@ -4110,6 +4178,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 
   /* ---------------- 官方聊天记录 ---------------- */
   if ($('dsConnect')) {
+    $('dsBrowserLogin').onclick = function () { void startDsBrowserLogin() }
+    $('dsBrowserCancel').onclick = function () { void cancelDsBrowserLogin() }
     $('dsConnect').onclick = async function () {
       var value = $('dsToken').value.trim()
       if (!value) { toast('请粘贴 userToken'); return }

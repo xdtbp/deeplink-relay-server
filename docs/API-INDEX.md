@@ -103,7 +103,7 @@
 | `DELETE` | `/api/v1/dsh/accounts/:id` | 删除账号 |
 | `POST` | `/api/v1/dsh/accounts/:id/refresh` | 刷新访问令牌 |
 
-## 7.5 DeepSeek 官方账号（只读拉取）— 5 个
+## 7.5 DeepSeek 官方账号（只读拉取）— 8 个
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
@@ -111,6 +111,9 @@
 | `DELETE` | `/api/v1/dsweb/token` | 断开账号 |
 | `GET` | `/api/v1/dsweb/status` | 连接状态、上次拉取时间 |
 | `GET` | `/api/v1/dsweb/sessions` | 代理官方会话列表（`cursor` 翻页） |
+| `POST` | `/api/v1/dsweb/login/start` | 打开本机浏览器登录窗口，自动回调读取令牌 |
+| `GET` | `/api/v1/dsweb/login/:id` | 轮询登录状态 |
+| `POST` | `/api/v1/dsweb/login/:id/cancel` | 取消登录并关闭窗口 |
 | `POST` | `/api/v1/dsweb/pull` | 拉取全部/选中会话（`mode=merge/new`） |
 | `GET` | `/api/v1/dsweb/pull/:jobId` | 拉取进度与结果 |
 

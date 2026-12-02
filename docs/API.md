@@ -647,6 +647,31 @@ chat_sessions/{id}_files/...   附件原件
 
 `status` 为 `running` / `done` / `error`；任务结果保留 30 分钟。
 
+### `POST /api/v1/dsweb/login/start`（登录弹窗）
+
+在**服务器所在电脑**上拉起一个独立的 Chrome / Edge 窗口（临时用户目录 + 随机调试端口，仅绑 `127.0.0.1`），
+用户正常登录 `chat.deepseek.com`，服务端通过 DevTools Protocol 读取 `localStorage.userToken`，验证后加密落库并自动关闭窗口。
+
+```json
+{ "id": "53c6439f4e2b" }
+```
+
+- 登录窗口 5 分钟未完成会自动关闭；重复调用会复用同一个等待中的窗口。
+- 找不到浏览器 / 无图形界面时返回 400（`browser_not_found` / `no_display`），可退回手动粘贴。
+- 也可用 `RELAY_LOGIN_BROWSER` 指定浏览器可执行文件路径。
+
+### `GET /api/v1/dsweb/login/:id`
+
+```json
+{ "id": "53c6439f4e2b", "status": "waiting", "error": "", "startedAt": 1796206496855, "finishedAt": 0 }
+```
+
+`status`：`waiting` / `done` / `error` / `cancelled`。前端每 1.5 秒轮询一次，`done` 后令牌已落库。
+
+### `POST /api/v1/dsweb/login/:id/cancel`
+
+取消登录并关闭浏览器、删除临时用户目录。
+
 > 官方接口只返回附件的元数据（文件名、大小、是否图片），不提供原件下载。
 > 因此官方拉取的附件会标 `archived:false`；要连图片一起迁移，请用官方导出的 zip 或
 > `GET /api/v1/export/deepseek.zip`。
@@ -1331,6 +1356,8 @@ await relayFetch(server, '/api/v1/sync/ack', {
 ---
 
 ## 13. 版本与变更
+
+- `v2.9.2`：官方账号登录改为**本机浏览器弹窗 + 自动回调**——服务端拉起独立 Chrome/Edge（临时用户目录、随机 127.0.0.1 调试端口），通过 DevTools Protocol 读取并验证 `userToken` 后加密落库；超时/取消自动关窗清目录，找不到浏览器时仍可手动粘贴。
 
 - `v2.9.1`：官方拉取增加 429/5xx 退避重试；角色大小写归一（兼容 `user`/`USER`）；导出包路径对非法字符做净化。
 
