@@ -778,8 +778,9 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   .ds-item:last-child{border-bottom:none}
   .ds-item:hover{background:var(--card-2)}
   .ds-item .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
-  .ds-item .tm{font-size:10.5px;color:var(--muted-2);white-space:nowrap}
-  .ds-badge{font-size:10px;line-height:1.6;padding:0 6px;border-radius:999px;border:1px solid var(--border);color:var(--muted);white-space:nowrap}
+  .ds-item input[type=checkbox]{width:16px;height:16px;min-width:16px;margin:0;padding:0;flex:0 0 auto;align-self:center}
+  .ds-item .tm{width:104px;text-align:right;font-size:10.5px;color:var(--muted-2);white-space:nowrap}
+  .ds-badge{min-width:62px;text-align:center;font-size:10px;line-height:1.6;padding:0 6px;border-radius:999px;border:1px solid var(--border);color:var(--muted);white-space:nowrap}
   .ds-badge.new{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,var(--border));background:color-mix(in srgb,var(--warn) 12%,transparent)}
   .ds-badge.newer{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,var(--border));background:color-mix(in srgb,var(--ok) 12%,transparent)}
   .ds-badge.same{opacity:.65}
@@ -3789,8 +3790,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       var when = document.createElement('span')
       when.className = 'tm'
       when.textContent = dsTime(item.updatedAt)
-      row.appendChild(cb)
       row.appendChild(title)
+      row.appendChild(cb)
       row.appendChild(badge)
       row.appendChild(when)
       box.appendChild(row)
