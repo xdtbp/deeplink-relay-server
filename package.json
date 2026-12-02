@@ -1,9 +1,9 @@
 {
-  "name": "dafeiyu-relay",
-  "version": "2.13.3",
+  "name": "deeplink-relay-server",
+  "version": "2.14.0",
   "private": true,
   "type": "module",
-  "description": "中继服务器 v2：全接口转发 + 多端会话同步 + DSH 账号托管 + WebUI",
+  "description": "deeplink-relay-server：DeepSeek 私人生态的中继层——全接口转发 + 多端会话同步 + DSH 账号托管 + 官方记录同步 + WebUI",
   "engines": {
     "node": ">=22.13"
   },

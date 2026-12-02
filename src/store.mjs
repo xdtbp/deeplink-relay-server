@@ -227,8 +227,8 @@ export class Store {
     // 旧名用转义写法，避免源码与产物里残留历史品牌字样。
     const legacyName = '\u5927\u98de\u9c7c\u4e2d\u7ee7'
     this.#db.exec(
-      `UPDATE settings SET value = '中继服务器'
-       WHERE key = 'relayName' AND value IN ('${legacyName}', 'dafeiyu', 'dafeiyu 中继', 'dafeiyu中继')`
+      `UPDATE settings SET value = 'Deeplink Relay'
+       WHERE key = 'relayName' AND value IN ('${legacyName}', 'dafeiyu', 'dafeiyu 中继', 'dafeiyu中继', '中继服务器')`
     )
     this.pruneCalls(now() - config.callRetentionDays * 86400_000)
   }

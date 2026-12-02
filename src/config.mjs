@@ -205,7 +205,7 @@ export const config = {
   /** 版本更新检查：只读远端元数据，不下载、不替换文件 */
   update: {
     enabled: bool(process.env.RELAY_UPDATE_CHECK, true),
-    repo: str(process.env.RELAY_UPDATE_REPO, 'xdtbp/DaFeiYu-relay-server'),
+    repo: str(process.env.RELAY_UPDATE_REPO, 'xdtbp/deeplink-relay-server'),
     /** 自定义 JSON 清单地址；设置后优先于 GitHub，便于内网 / 镜像部署 */
     url: str(process.env.RELAY_UPDATE_URL),
     /** 仓库公开后可以留空；私有时需只读令牌，避免检查更新变成 404 */

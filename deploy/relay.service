@@ -6,8 +6,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/dafeiyu-relay
-ExecStart=/usr/bin/node --env-file=/opt/dafeiyu-relay/.env src/server.mjs
+WorkingDirectory=/opt/deeplink-relay-server
+ExecStart=/usr/bin/node --env-file=/opt/deeplink-relay-server/.env src/server.mjs
 Restart=always
 RestartSec=2
 User=relay
@@ -18,7 +18,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/dafeiyu-relay/data
+ReadWritePaths=/opt/deeplink-relay-server/data
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
@@ -30,7 +30,7 @@ MemoryDenyWriteExecute=true
 # 日志
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=dafeiyu-relay
+SyslogIdentifier=deeplink-relay-server
 
 [Install]
 WantedBy=multi-user.target

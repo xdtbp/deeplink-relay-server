@@ -303,7 +303,7 @@ const banner = (bootstrapInfo) => {
     publicOrigin: config.publicOrigin || '(auto)',
   })
   console.log('')
-  console.log(`中继服务器已启用 ${config.version}`)
+  console.log(`${config.name}已启用 ${config.version}`)
   console.log(`监听：${config.host}:${config.port}`)
   console.log('访问：')
   for (const url of urls) console.log(`  ${url}`)

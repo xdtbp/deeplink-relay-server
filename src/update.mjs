@@ -92,7 +92,7 @@ const baseInfo = () => ({
 /** 自定义清单：{ version, url, notes, name, publishedAt } */
 const readManifest = async () => {
   const res = await fetch(config.update.url, {
-    headers: { accept: 'application/json', 'user-agent': `dafeiyu-relay/${config.version}` },
+    headers: { accept: 'application/json', 'user-agent': `deeplink-relay-server/${config.version}` },
     redirect: 'follow',
     signal: AbortSignal.timeout(config.update.timeoutMs),
   })
@@ -116,7 +116,7 @@ const readManifest = async () => {
 const readGitHub = async () => {
   const headers = {
     accept: 'application/vnd.github+json',
-    'user-agent': `dafeiyu-relay/${config.version}`,
+    'user-agent': `deeplink-relay-server/${config.version}`,
     'x-github-api-version': '2022-11-28',
   }
   // 仓库公开后不需要令牌；仍为私有时必须给（只读的 fine-grained PAT 即可）
