@@ -1402,6 +1402,8 @@ await relayFetch(server, '/api/v1/sync/ack', {
 
 ## 13. 版本与变更
 
+- `v2.11.2`：Web 转发补充文档附件——OpenAI `file` / Anthropic `document` 的 base64 内容会随图片一起上传到 Web 文件接口。
+
 - `v2.11.1`：DS 网页账号聊天的优先级改为「默认优先」——连接后即使配置了 API Key，聊天也走 Web 协议；带 `x-relay-upstream: <id>` 或 `x-relay-dsh` 可强制走 API / DSH。
 
 - `v2.11.0`：DS 网页账号接入聊天转发（实验性）——无 API Key/DSH 时，OpenAI/Anthropic 聊天请求自动走 Web 协议；实现 DeepSeekHashV1 PoW（复用官网 WASM、自动发现 hash）、临时会话、SSE 翻译、图片附件上传（upload_file + ref_file_ids）。语音/文件/工具仍不支持。

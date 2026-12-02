@@ -71,6 +71,12 @@ const imagesOfContent = (content) => {
   for (const part of content) {
     if (part?.type === 'image_url' && part.image_url?.url) {
       images.push({ url: String(part.image_url.url), name: part.image_url.name || 'image' })
+    } else if (part?.type === 'file' && part.file) {
+      const file = part.file
+      if (file.file_data?.startsWith('data:')) images.push({ url: String(file.file_data), name: file.filename || 'file' })
+      else if (file.file_data) images.push({ base64: String(file.file_data), mime: file.mime_type || 'application/octet-stream', name: file.filename || 'file' })
+    } else if (part?.type === 'document' && part.source?.type === 'base64' && part.source.data) {
+      images.push({ base64: String(part.source.data), mime: part.source.media_type || 'application/pdf', name: part.title || 'document.pdf' })
     } else if (part?.type === 'image' && part.source) {
       if (part.source.type === 'base64' && part.source.data) {
         images.push({ base64: part.source.data, mime: part.source.media_type || 'image/png', name: 'image' })
