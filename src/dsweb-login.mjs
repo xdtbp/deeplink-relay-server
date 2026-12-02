@@ -169,10 +169,33 @@ const waitForLogin = async (job, deadline) => {
         if (!token) continue
         // 先验证令牌再落库，避免把半登录状态的临时值存下来
         await listRemoteSessions(token)
-        job.store.saveDsWebToken(job.userId, SecretBox.seal(token, `dsweb:${job.userId}`), '')
-        job.store.audit(job.userId, 'dsweb.login', job.userId, '浏览器登录', '')
-        finish(job, { status: 'done' })
-        log.info('dsweb.login_done', { user: job.userId })
+        const sealed = SecretBox.seal(token, `dsweb:${job.userId}`)
+        let accountId = ''
+        // 同一个 token 重复登录：更新已有账号，不新增
+        for (const brief of job.store.listDsWebAccounts(job.userId)) {
+          const row = job.store.getDsWebAccount(job.userId, brief.id)
+          if (!row) continue
+          try {
+            if (SecretBox.open(row.token_enc, `dsweb:${job.userId}`) === token) {
+              accountId = row.id
+              job.store.setDsWebAccountToken(job.userId, row.id, sealed, row.account)
+              if (job.label && !row.label) job.store.updateDsWebAccount(job.userId, row.id, { label: job.label })
+              break
+            }
+          } catch {
+            /* 解密失败跳过 */
+          }
+        }
+        if (!accountId) {
+          accountId = job.store.createDsWebAccount(job.userId, {
+            tokenEnc: sealed,
+            label: job.label,
+            isDefault: true,
+          })
+        }
+        job.store.audit(job.userId, 'dsweb.login', accountId, '浏览器登录', '')
+        finish(job, { status: 'done', accountId })
+        log.info('dsweb.login_done', { user: job.userId, account: accountId })
         return
       }
     } catch {
@@ -184,7 +207,7 @@ const waitForLogin = async (job, deadline) => {
   else finish(job, { status: 'error', error: '登录超时（5 分钟），请重试' })
 }
 
-export const startBrowserLogin = async ({ store, userId, dataDir }) => {
+export const startBrowserLogin = async ({ store, userId, dataDir, label = '' }) => {
   // 同一用户重复点击不再开第二个窗口
   for (const job of LOGINS.values()) {
     if (job.userId === userId && job.status === 'waiting' && !job.finishedAt) return job.id
@@ -208,6 +231,7 @@ export const startBrowserLogin = async ({ store, userId, dataDir }) => {
   const job = {
     id,
     userId,
+    label,
     store,
     port,
     profileDir,
@@ -253,6 +277,7 @@ export const loginStatus = (id, userId) => {
     error: job.error ?? '',
     startedAt: job.startedAt,
     finishedAt: job.finishedAt,
+    accountId: job.accountId ?? '',
   }
 }
 

@@ -29,7 +29,7 @@ import {
 } from './auth.mjs'
 import { handleProxy, assertSafeUpstream } from './proxy.mjs'
 import { importArchive, openZipFile, listSessionEntries } from './archive-import.mjs'
-import { describeSettings, writeSetting, readSetting, retentionPolicy } from './settings.mjs'
+import { describeSettings, writeSetting, readSetting, retentionPolicy, resetSettings } from './settings.mjs'
 import { cachedSessionText, collectSessionText, matchSession, tokenizeQuery } from './search.mjs'
 import { checkForUpdate } from './update.mjs'
 import { handleSyncExport } from './export.mjs'
@@ -536,7 +536,7 @@ const syncRoutes = async (req, res, url, ctx, auth) => {
     }
     const scope = url.searchParams.get('scope') === 'title' ? 'title' : 'all'
     const started = Date.now()
-    const rows = store.sessionsForSearch(user.id, config.search.maxScan)
+    const rows = store.sessionsForSearch(user.id, Number(readSetting(store, 'searchMaxScan')) || config.search.maxScan)
     const totalSessions = store.countSessions(user.id)
     const hits = []
     for (const row of rows) {
@@ -1725,6 +1725,17 @@ const webRoutes = async (req, res, url, ctx) => {
     }
     store.audit(auth.user.id, 'settings.update', JSON.stringify(changed), '', clientIp(req))
     json(req, res, 200, { ok: true, changed, settings: describeSettings(store) })
+    return
+  }
+
+  if (url.pathname === '/web/settings/reset' && req.method === 'POST') {
+    if (!isAdmin(auth)) {
+      fail(req, res, 403, 'forbidden', '需要管理员权限')
+      return
+    }
+    const settings = resetSettings(store)
+    store.audit(auth.user.id, 'settings.reset', '', '', clientIp(req))
+    json(req, res, 200, { ok: true, settings })
     return
   }
 

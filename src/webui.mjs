@@ -164,6 +164,9 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   .set-item label{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:6px}
   .set-item .hint{margin:0;font-size:10.5px}
   .set-item input[type=checkbox]{width:auto;height:auto}
+  .set-group{grid-column:1/-1;font-size:11px;font-weight:600;letter-spacing:.04em;color:var(--muted);
+    text-transform:uppercase;padding-top:6px;margin-top:2px;border-top:1px dashed var(--border)}
+  .set-group:first-child{border-top:0;margin-top:0;padding-top:0}
   .set-item .control{display:flex;gap:6px;align-items:center}
   .set-item .control input,.set-item .control select{flex:1;min-width:0}
   .set-item .unit{font-size:11px;color:var(--muted);flex:none}
@@ -468,10 +471,17 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   .msg .thumb:hover{transform:scale(1.02);box-shadow:0 6px 18px rgba(0,0,0,.12)}
   .msg .file{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:4px 8px;
     border-radius:6px;background:color-mix(in srgb,#fff 16%,transparent);
-    border:1px solid color-mix(in srgb,currentColor 22%,transparent);white-space:nowrap;
+    border:1px solid color-mix(in srgb,currentColor 22%,transparent);
+    max-width:min(260px,100%);min-width:0;overflow:hidden;
     color:inherit;text-decoration:none;cursor:pointer}
   .msg .file:hover{background:color-mix(in srgb,var(--brand) 14%,transparent)}
-  .msg .file .dl{margin-left:3px;opacity:.6;font-size:10px}
+  .msg .file .fn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 auto}
+  .msg .file .fs{flex:0 0 auto;opacity:.6;font-size:10px}
+  .msg .file .dl{margin-left:2px;opacity:.65;font-size:10px;flex:0 0 auto}
+  .msg .thumb-wrap{position:relative;display:inline-flex;max-width:100%}
+  .msg .thumb-wrap .tag{position:absolute;right:6px;bottom:6px;font-size:9.5px;padding:1px 5px;
+    border-radius:6px;background:rgba(0,0,0,.45);color:#fff;pointer-events:none;max-width:150px;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .msg .md-link{color:var(--brand);text-decoration:none;border-bottom:1px solid color-mix(in srgb,var(--brand) 35%,transparent)}
   .msg .md-link:hover{border-bottom-color:var(--brand)}
   .msg .md-code{display:block;margin:8px 0;border:1px solid var(--border);border-radius:8px;
@@ -788,6 +798,11 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   .ds-sched .line{display:flex;align-items:center;gap:8px;white-space:nowrap}
   .ds-sched input[type=checkbox]{width:16px;height:16px;min-width:16px;padding:0;flex:0 0 auto}
   .ds-sched input[type=number]{width:100px;flex:0 0 auto}
+  .ds-async{margin-top:14px;padding-top:12px;border-top:1px dashed var(--border);display:flex;flex-direction:column;gap:8px}
+  .ds-async-head{font-size:12px;font-weight:600;color:var(--text)}
+  .ds-async .line{display:flex;align-items:center;gap:8px;white-space:nowrap;font-size:12px}
+  .ds-async input[type=checkbox]{width:16px;height:16px;min-width:16px;padding:0;flex:0 0 auto}
+  .ds-async input[type=number]{width:100px;flex:0 0 auto}
   @media (max-width:900px){
     .ds-layout{grid-template-columns:1fr}
     .ds-list{max-height:480px}
@@ -1082,30 +1097,19 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
             <div class="ds-layout">
               <div class="ds-side">
                 <div class="card">
-                  <div class="card-head"><h2>DeepSeek 官方账号</h2><div class="spacer"></div><span class="meta" id="dsState">未连接</span></div>
-                  <div id="dsConnected" class="hidden">
-                    <div class="hint" id="dsAccountInfo"></div>
-                    <div class="row" style="margin-top:10px">
-                      <button class="ghost danger" id="dsDisconnect">断开账号</button>
-                    </div>
+                  <div class="card-head"><h2>账号</h2><div class="spacer"></div><span class="meta" id="dsState">未连接</span></div>
+                  <label class="line" style="display:flex;align-items:center;gap:8px;margin-bottom:8px">当前账号
+                    <select id="dsAccount" class="grow"></select>
+                  </label>
+                  <div class="hint" id="dsAccountInfo"></div>
+                  <div class="row" style="margin-top:10px">
+                    <button class="ghost small" id="dsManage">去上游接口管理账号</button>
                   </div>
-                  <div id="dsLogin">
-                    <div class="row" style="margin-bottom:6px">
-                      <button id="dsBrowserLogin">打开浏览器登录（推荐）</button>
-                      <button class="ghost hidden" id="dsBrowserCancel">取消</button>
-                    </div>
-                    <div class="hint" id="dsLoginState">会在这台电脑上打开独立浏览器窗口，登录后自动回调。</div>
-                    <details style="margin-top:10px">
-                      <summary class="meta" style="cursor:pointer">手动粘贴 userToken</summary>
-                      <textarea id="dsToken" rows="2" placeholder="粘贴 userToken" style="width:100%;margin-top:8px;font-family:var(--mono,monospace);font-size:12px"></textarea>
-                      <div class="hint">F12 Console 执行 <span class="code" style="display:inline;padding:1px 4px">copy(JSON.parse(localStorage.userToken).value)</span> 后粘贴；显示 undefined 是正常的。令牌只加密保存在本机。</div>
-                      <div class="row" style="margin-top:8px"><button class="ghost" id="dsConnect">连接账号</button></div>
-                    </details>
-                  </div>
+                  <div class="hint">账号统一在「上游接口 → 登录 DS 账号」里添加 / 删除；这里只选择用哪个账号同步。</div>
                 </div>
 
                 <div class="card">
-                  <div class="card-head"><h2>定时拉取</h2><div class="spacer"></div><span class="meta">后台自动同步</span></div>
+                  <div class="card-head"><h2>定时拉取</h2><div class="spacer"></div><span class="meta">仅当前账号</span></div>
                   <div class="ds-sched">
                     <label class="line"><input type="checkbox" id="dsAutoEnabled" /> 启用定时拉取</label>
                     <label class="line">间隔
@@ -1140,6 +1144,17 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                       <div class="import-track"><div class="import-fill" id="dsFill"></div></div>
                       <div class="import-line"><span id="dsProgressText">准备中…</span><span id="dsProgressPct">0%</span></div>
                     </div>
+                    <div class="row" style="margin-top:6px"><button class="ghost small" id="dsCancel">取消任务</button></div>
+                  </div>
+
+                  <div class="ds-async">
+                    <div class="ds-async-head">异步拉取（全局）</div>
+                    <label class="line"><input type="checkbox" id="dsAsyncEnabled" /> 开启</label>
+                    <label class="line">间隔
+                      <input type="number" id="dsAsyncSec" min="1" max="3600" step="1" value="5" /> 秒
+                    </label>
+                    <div class="row"><button class="ghost small" id="dsAsyncSave">保存异步设置</button></div>
+                    <div class="hint" id="dsAsyncHint">开启后，账号的<b>第一次拉取</b>会按设定秒数逐条排队；已有任务时新任务进入队列，不再直接报忙。之后增量同步不受影响。</div>
                   </div>
                   <div class="hint" id="dsHint"></div>
                 </div>
@@ -1156,6 +1171,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                   <button class="ghost small" id="dsSelectSyncable">选中可同步</button>
                   <button class="ghost small" id="dsSelectAll">全选</button>
                   <button class="ghost small" id="dsSelectNone">清空</button>
+                  <span class="meta" id="dsQueue"></span>
                 </div>
                 <div class="ds-list" id="dsSessions">
                   <div class="empty">还没有读取远端列表</div>
@@ -1175,7 +1191,10 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           <div class="card">
             <div class="card-head"><h2>更多设置</h2><div class="spacer"></div><span class="meta">改动即时生效，无需重启</span></div>
             <div id="moreSettings" class="settings-grid"></div>
-            <div class="row" style="margin-top:14px"><button id="moreSettingsSave">保存设置</button></div>
+            <div class="row" style="margin-top:14px">
+              <button id="moreSettingsSave">保存设置</button>
+              <button class="ghost danger" id="moreSettingsReset">恢复默认</button>
+            </div>
           </div>
 
           <div class="card">
@@ -1270,15 +1289,21 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           <!-- 登录 DS 账号 -->
           <div class="tab-panel hidden" data-upanel="dsweb">
             <div class="card">
-              <div class="card-head"><h2>DeepSeek 网页版账号</h2><div class="spacer"></div><span class="meta" id="upDsState">未连接</span></div>
+              <div class="card-head"><h2>DeepSeek 网页版账号</h2><div class="spacer"></div><span class="meta" id="upDsState">0 个账号</span></div>
               <div class="hint" style="margin-bottom:10px">
-                登录后可拉取官方聊天记录，同时作为<b>聊天上游</b>（实验性）：连接后聊天默认走网页账号，纯文字与图片附件可用；语音、文件解析、工具调用仍走 API。
+                一个中继账号可以连多个 DS 网页账号。登录后：①「数据同步 → 官方聊天记录」可选账号拉取历史；② 聊天默认走网页账号（文字/图片/文档可用，语音与工具仍走 API）。
               </div>
-              <div class="row" style="flex-wrap:wrap;gap:8px">
-                <button id="upDsLogin">打开浏览器登录</button>
-                <button class="ghost" id="upDsGo">去同步记录</button>
-                <button class="ghost danger" id="upDsDisconnect">断开账号</button>
+              <div class="list" id="upDsList"><div class="empty">还没有账号</div></div>
+              <div class="row" style="flex-wrap:wrap;gap:8px;margin-top:12px">
+                <input id="upDsLabel" placeholder="备注名（可空，如「工作号」）" style="max-width:200px" />
+                <button id="upDsLogin">浏览器登录并添加</button>
               </div>
+              <details style="margin-top:10px">
+                <summary class="meta" style="cursor:pointer">手动粘贴 userToken</summary>
+                <textarea id="upDsToken" rows="2" placeholder="粘贴 userToken" style="width:100%;margin-top:8px;font-family:var(--mono,monospace);font-size:12px"></textarea>
+                <div class="hint">F12 Console 执行 <span class="code" style="display:inline;padding:1px 4px">copy(JSON.parse(localStorage.userToken).value)</span> 后粘贴；显示 undefined 是正常的。</div>
+                <div class="row" style="margin-top:8px"><button class="ghost" id="upDsAddToken">添加账号</button></div>
+              </details>
               <div class="hint" id="upDsHint"></div>
             </div>
           </div>
@@ -1771,7 +1796,16 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     try {
       var data = await api('/web/settings')
       box.innerHTML = ''
+      var groupNames = { basic: '基础', import: '导入', retention: '保留策略', advanced: '高级' }
+      var lastGroup = ''
       ;(data.settings || []).forEach(function (item) {
+        if (item.group && item.group !== lastGroup) {
+          lastGroup = item.group
+          var head = document.createElement('div')
+          head.className = 'set-group'
+          head.textContent = groupNames[item.group] || item.group
+          box.appendChild(head)
+        }
         var wrap = document.createElement('div')
         wrap.className = 'set-item'
         var label = document.createElement('label')
@@ -1894,6 +1928,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   var upTab = 'configured'
   var upDsJob = ''
   var upDsTimer = null
+  var upDsAccounts = []
 
   var upDsTime = function (ms) {
     if (!ms) return '从未'
@@ -1902,14 +1937,85 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 
   var loadUpDsStatus = async function () {
     try {
-      var status = await api('/api/v1/dsweb/status')
-      setText('upDsState', status.connected ? '已连接' : '未连接')
-      setText('upDsHint', status.connected
-        ? '已连接 · 聊天转发已启用（文字/图片） · 上次拉取 ' + upDsTime(status.lastSyncAt)
-        : '点击「打开浏览器登录」，在弹窗里完成 DeepSeek 网页版登录即可。')
+      var data = await api('/api/v1/dsweb/accounts')
+      upDsAccounts = data.accounts || []
+      renderUpDsAccounts()
+      setText('upDsHint', upDsAccounts.length
+        ? '共 ' + upDsAccounts.length + ' 个账号；拉取时可在「数据同步」里切换。'
+        : '点击「浏览器登录并添加」，在弹窗里完成 DeepSeek 网页版登录即可。')
     } catch (e) {
       setText('upDsHint', e.message)
     }
+  }
+
+  var renderUpDsAccounts = function () {
+    var box = $('upDsList')
+    if (!box) return
+    box.innerHTML = ''
+    setText('upDsState', upDsAccounts.length + ' 个账号')
+    if (!upDsAccounts.length) {
+      box.innerHTML = '<div class="empty">还没有账号</div>'
+      return
+    }
+    upDsAccounts.forEach(function (a) {
+      var row = document.createElement('div')
+      row.style.cssText = 'display:flex;align-items:center;gap:9px;padding:8px 2px;border-bottom:1px solid var(--border)'
+      var name = document.createElement('div')
+      name.style.cssText = 'flex:1;min-width:0'
+      var title = document.createElement('div')
+      title.style.cssText = 'font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'
+      title.textContent = a.label || a.account || a.id
+      var meta = document.createElement('div')
+      meta.className = 'meta'
+      meta.style.cssText = 'font-size:10.5px;color:var(--muted)'
+      meta.textContent = (a.account ? a.account + ' · ' : '') +
+        (a.schedule && a.schedule.enabled ? '定时 ' + a.schedule.intervalSec + 's' : '未开定时') +
+        ' · 上次拉取 ' + upDsTime(a.lastSyncAt)
+      name.appendChild(title)
+      name.appendChild(meta)
+      row.appendChild(name)
+      if (a.isDefault) {
+        var badge = document.createElement('span')
+        badge.className = 'ds-badge same'
+        badge.textContent = '默认'
+        row.appendChild(badge)
+      } else {
+        var setBtn = document.createElement('button')
+        setBtn.className = 'ghost small'
+        setBtn.textContent = '设为默认'
+        setBtn.onclick = async function () {
+          try {
+            await api('/api/v1/dsweb/accounts/' + encodeURIComponent(a.id), {
+              method: 'PUT', body: JSON.stringify({ isDefault: true }),
+            })
+            await loadUpDsStatus()
+            toast('已设为默认')
+          } catch (e) { toast(e.message) }
+        }
+        row.appendChild(setBtn)
+      }
+      var delBtn = document.createElement('button')
+      delBtn.className = 'ghost small danger'
+      delBtn.textContent = '删除'
+      delBtn.onclick = async function () {
+        if (!confirm('删除账号「' + (a.label || a.account || a.id) + '」？已同步的会话和附件不受影响。')) return
+        try {
+          await api('/api/v1/dsweb/accounts/' + encodeURIComponent(a.id), { method: 'DELETE' })
+          await loadUpDsStatus()
+          toast('已删除')
+        } catch (e) { toast(e.message) }
+      }
+      row.appendChild(delBtn)
+      box.appendChild(row)
+    })
+  }
+
+  var addUpDsAccount = async function (token, label) {
+    var r = await api('/api/v1/dsweb/accounts', {
+      method: 'POST',
+      body: JSON.stringify({ token: token, label: label || '', isDefault: !upDsAccounts.length }),
+    })
+    return r
   }
 
   var upDsPoll = function () {
@@ -1925,8 +2031,9 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         }
         upDsJob = ''
         if (st.status === 'done') {
-          toast('DS 账号登录成功')
-          setText('upDsHint', '登录成功。去「数据同步 → 官方聊天记录」同步历史。')
+          toast('DS 账号已添加')
+          setText('upDsHint', '登录成功，账号已加入列表。')
+          if ($('upDsLabel')) $('upDsLabel').value = ''
           void loadUpDsStatus()
         } else {
           setText('upDsHint', st.error || '登录未完成')
@@ -1941,7 +2048,10 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   var startUpDsLogin = async function () {
     setText('upDsHint', '正在打开浏览器…')
     try {
-      var r = await api('/api/v1/dsweb/login/start', { method: 'POST', body: '{}' })
+      var label = $('upDsLabel') ? $('upDsLabel').value.trim() : ''
+      var r = await api('/api/v1/dsweb/login/start', {
+        method: 'POST', body: JSON.stringify({ label: label }),
+      })
       upDsJob = r.id
       upDsPoll()
     } catch (e) {
@@ -3537,23 +3647,14 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
               if (!f) return
               var name = String(f.name || f.fileName || f.file_name || '')
               var mime = String(f.mime || f.type || '')
+              var size = Number(f.size || f.file_size || 0)
               // 注意：这段代码在模板字符串里，正则里的反斜杠必须双写
-              var isImg = f.kind === 'image' || /^image\\//.test(mime) || /\\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(name)
-              var tag = document.createElement('a')
-              tag.className = 'file'
-              tag.href = '#'
-              tag.title = '点击下载附件'
-              tag.innerHTML = '<svg viewBox="0 0 24 24">' + (isImg
-                ? '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="M21 16l-5-5-9 9"/>'
-                : '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>') + '</svg>'
-              tag.appendChild(document.createTextNode(name || (isImg ? '图片' : '附件')))
-              var dl = document.createElement('span')
-              dl.className = 'dl'
-              dl.textContent = '↓'
-              tag.appendChild(dl)
+              var isImg = f.kind === 'image' || /^image\\//.test(mime) || /\\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(name)
               var fileId = String(f.id || f.file_id || f.storageId || '')
+              // 本地归档 id 是 file_xxx；官方 id 是 file-xxx（没下载成功时保留在 remoteId）
+              var archived = f.archived === true || fileId.indexOf('file_') === 0
               var openOriginal = async function (mode) {
-                if (!fileId) { toast('该附件暂无归档 id（客户端未上传原件）'); return }
+                if (!archived || !fileId) { toast('该附件没有本地原件（官方未提供下载）'); return }
                 try {
                   var r = await api('/api/v1/files/originals/' + encodeURIComponent(fileId) + '/url?type=' + mode)
                   if (!r.url) throw new Error('没有可用的地址')
@@ -3569,12 +3670,12 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                   }
                 } catch (err) { toast(err.message) }
               }
-              tag.onclick = function (e) {
-                e.preventDefault(); e.stopPropagation()
-                openOriginal('download')
-              }
-              // 图片：拿到了归档 id 就直接在消息里渲染缩略图，点开看原图
-              if (isImg && fileId) {
+
+              // 图片：有本地原件就只显示缩略图，不再挂一长串文件名
+              if (isImg && archived && fileId) {
+                var wrap = document.createElement('span')
+                wrap.className = 'thumb-wrap'
+                wrap.title = (name || '图片') + (size > 0 ? ' · ' + bytes(size) : '')
                 var thumb = document.createElement('img')
                 thumb.className = 'thumb'
                 thumb.alt = name || '图片'
@@ -3586,16 +3687,45 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                 api('/api/v1/files/originals/' + encodeURIComponent(fileId) + '/url?type=inline')
                   .then(function (r) { if (r && r.url) thumb.src = r.url })
                   .catch(function () {})
-                fbox.appendChild(thumb)
+                wrap.appendChild(thumb)
+                if (size > 0) {
+                  var tag = document.createElement('span')
+                  tag.className = 'tag'
+                  tag.textContent = bytes(size)
+                  wrap.appendChild(tag)
+                }
+                fbox.appendChild(wrap)
+                return
               }
-              var size = Number(f.size || 0)
+
+              // 其它文件：图标 + 截断文件名 + 大小 + 下载箭头
+              var tagEl = document.createElement('a')
+              tagEl.className = 'file'
+              tagEl.href = '#'
+              tagEl.title = archived ? ('下载 ' + (name || '附件')) : ((name || '附件') + ' · 未归档（官方没有提供原件）')
+              tagEl.innerHTML = '<svg viewBox="0 0 24 24">' + (isImg
+                ? '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="M21 16l-5-5-9 9"/>'
+                : '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>') + '</svg>'
+              var fn = document.createElement('span')
+              fn.className = 'fn'
+              fn.textContent = name || (isImg ? '图片' : '附件')
+              tagEl.appendChild(fn)
               if (size > 0) {
                 var sz = document.createElement('span')
-                sz.style.opacity = '.65'
+                sz.className = 'fs'
                 sz.textContent = bytes(size)
-                tag.appendChild(sz)
+                tagEl.appendChild(sz)
               }
-              fbox.appendChild(tag)
+              var dl = document.createElement('span')
+              dl.className = 'dl'
+              dl.textContent = archived ? '↓' : '·'
+              tagEl.appendChild(dl)
+              tagEl.onclick = function (e) {
+                e.preventDefault(); e.stopPropagation()
+                if (!archived) { toast('该附件没有本地原件（官方未提供下载）'); return }
+                openOriginal('download')
+              }
+              fbox.appendChild(tagEl)
             })
             bubble.appendChild(fbox)
           }
@@ -3728,10 +3858,21 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   var dsJob = ''
   var dsTimer = null
   var dsFetchedAt = 0
+  var dsAccounts = []
+  var dsAccountId = ''
+  var dsQueue = []
+  var dsAsyncLoaded = false
 
   var dsTime = function (ms) {
     if (!ms) return '-'
     try { return new Date(Number(ms)).toLocaleString() } catch (e) { return '-' }
+  }
+
+  var dsAccount = function () {
+    for (var i = 0; i < dsAccounts.length; i += 1) {
+      if (dsAccounts[i].id === dsAccountId) return dsAccounts[i]
+    }
+    return null
   }
 
   var fillDsSchedule = function (schedule) {
@@ -3746,21 +3887,50 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     }
   }
 
-  var renderDsStatus = function (status) {
-    var connected = Boolean(status && status.connected)
-    if ($('dsConnected')) $('dsConnected').classList.toggle('hidden', !connected)
-    if ($('dsLogin')) $('dsLogin').classList.toggle('hidden', connected)
-    if ($('dsState')) $('dsState').textContent = connected ? '已连接' : '未连接'
+  var fillDsAsync = function (prefs) {
+    if (!prefs || dsAsyncLoaded) return
+    dsAsyncLoaded = true
+    if ($('dsAsyncEnabled')) $('dsAsyncEnabled').checked = Boolean(prefs.enabled)
+    if ($('dsAsyncSec')) $('dsAsyncSec').value = Number(prefs.intervalSec) || 5
+  }
+
+  var renderDsAccounts = function () {
+    var sel = $('dsAccount')
+    if (sel) {
+      sel.innerHTML = ''
+      if (!dsAccounts.length) {
+        var empty = document.createElement('option')
+        empty.value = ''
+        empty.textContent = '还没有账号'
+        sel.appendChild(empty)
+        dsAccountId = ''
+      } else {
+        if (!dsAccounts.some(function (a) { return a.id === dsAccountId })) dsAccountId = dsAccounts[0].id
+        dsAccounts.forEach(function (a) {
+          var opt = document.createElement('option')
+          opt.value = a.id
+          opt.textContent = (a.label || a.account || a.id) + (a.isDefault ? '（默认）' : '')
+          sel.appendChild(opt)
+        })
+        sel.value = dsAccountId
+      }
+      sel.disabled = !dsAccounts.length
+    }
+    var acc = dsAccount()
+    setText('dsState', acc ? (acc.activeJob ? '同步中' : '已连接') : '未连接')
     if ($('dsAccountInfo')) {
-      $('dsAccountInfo').textContent = (connected ? '聊天转发：已启用（文字/图片）' : '') + ' · 上次拉取：' + (connected && status.lastSyncAt ? dsTime(status.lastSyncAt) : '从未')
+      $('dsAccountInfo').textContent = acc
+        ? (acc.account ? acc.account + ' · ' : '') +
+          '上次拉取：' + (acc.lastSyncAt ? dsTime(acc.lastSyncAt) : '从未') +
+          (acc.activeJob ? ' · 任务运行中' : '')
+        : '还没有账号，去「上游接口 → 登录 DS 账号」添加'
     }
-    if (status && status.schedule) fillDsSchedule(status.schedule)
-    if (!connected) {
-      dsItems = []
-      dsSelected = {}
-      dsFetchedAt = 0
-      renderDsList()
-    }
+    if (acc) fillDsSchedule(acc.schedule)
+  }
+
+  var renderDsQueue = function () {
+    if (!$('dsQueue')) return
+    $('dsQueue').textContent = dsQueue.length ? ('异步队列 ' + dsQueue.length + ' 个') : ''
   }
 
   var renderDsList = function () {
@@ -3800,10 +3970,17 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     setText('dsListMeta', dsItems.length + ' 条 · 可同步 ' + syncable + ' · ' + dsTime(dsFetchedAt))
   }
 
-  var loadDsWeb = async function () {
+  var loadDsWeb = async function (accountId) {
     try {
-      var status = await api('/api/v1/dsweb/status')
-      renderDsStatus(status)
+      var q = accountId ? '?account=' + encodeURIComponent(accountId) : ''
+      var status = await api('/api/v1/dsweb/status' + q)
+      dsAccounts = status.accounts || []
+      dsQueue = status.queue || []
+      if (accountId) dsAccountId = accountId
+      else if (status.accountId) dsAccountId = status.accountId
+      fillDsAsync(status.async)
+      renderDsAccounts()
+      renderDsQueue()
       return status
     } catch (e) {
       toast(e.message)
@@ -3813,17 +3990,21 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 
   var loadDsLibrary = async function (refresh) {
     var btn = $('dsRefresh')
-    if (btn) btn.disabled = true
     var box = $('dsSessions')
+    if (!dsAccountId) {
+      if (box) box.innerHTML = '<div class="empty">还没有 DS 账号，去「上游接口 → 登录 DS 账号」添加</div>'
+      return
+    }
+    if (btn) btn.disabled = true
     if (box && !dsItems.length) box.innerHTML = '<div class="empty">正在拉取完整列表，会话多时需要十几秒…</div>'
     try {
-      var data = await api('/api/v1/dsweb/library' + (refresh ? '?refresh=1' : ''))
+      var data = await api('/api/v1/dsweb/library?account=' + encodeURIComponent(dsAccountId) + (refresh ? '&refresh=1' : ''))
       dsItems = data.items || []
       dsFetchedAt = data.fetchedAt || 0
       dsSelected = {}
       renderDsList()
       if ($('dsListHint')) {
-        $('dsListHint').textContent = '远端 ' + (data.total || 0) + ' 条，可同步 ' + (data.syncable || 0) + ' 条；「本地没有」或「有更新」会自动选中为可同步。'
+        $('dsListHint').textContent = '远端 ' + (data.total || 0) + ' 条，可同步 ' + (data.syncable || 0) + ' 条；「本地没有」或「有更新」可一键选中。'
       }
     } catch (e) {
       if (box) box.innerHTML = '<div class="empty">读取失败：' + esc(e.message) + '</div>'
@@ -3834,8 +4015,9 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   }
 
   var saveDsSchedule = async function () {
+    if (!dsAccountId) { toast('先选择账号'); return }
     try {
-      var saved = await api('/api/v1/dsweb/schedule', {
+      var saved = await api('/api/v1/dsweb/accounts/' + encodeURIComponent(dsAccountId) + '/schedule', {
         method: 'PUT',
         body: JSON.stringify({
           enabled: $('dsAutoEnabled').checked,
@@ -3844,7 +4026,23 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         }),
       })
       fillDsSchedule(saved)
-      toast(saved.enabled ? '定时拉取已开启' : '定时拉取已关闭')
+      toast(saved.enabled ? '这个账号的定时拉取已开启' : '这个账号的定时拉取已关闭')
+    } catch (e) { toast(e.message) }
+  }
+
+  var saveDsAsync = async function () {
+    try {
+      var saved = await api('/api/v1/dsweb/async', {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: $('dsAsyncEnabled').checked,
+          intervalSec: Number($('dsAsyncSec').value) || 5,
+        }),
+      })
+      dsAsyncLoaded = true
+      if ($('dsAsyncEnabled')) $('dsAsyncEnabled').checked = Boolean(saved.enabled)
+      if ($('dsAsyncSec')) $('dsAsyncSec').value = Number(saved.intervalSec) || 5
+      toast(saved.enabled ? '异步拉取已开启' : '异步拉取已关闭')
     } catch (e) { toast(e.message) }
   }
 
@@ -3859,19 +4057,25 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         if ($('dsFill')) $('dsFill').style.width = Math.min(100, pct) + '%'
         setText('dsProgressText',
           (job.phase === 'listing' ? '读取远端列表…' : ('拉取 ' + job.done + '/' + job.total)) +
-          ' · 新增 ' + job.imported + ' / 合并 ' + job.merged + ' / 跳过 ' + job.skipped + ' / 失败 ' + job.failed)
+          ' · 新增 ' + job.imported + ' / 合并 ' + job.merged + ' / 跳过 ' + job.skipped +
+          ' / 附件 ' + job.files + ' / 失败 ' + job.failed)
         if (job.status === 'running') { dsPoll(); return }
         dsJob = ''
         if (job.status === 'done') {
-          toast('拉取完成：新增 ' + job.imported + '，合并 ' + job.merged)
+          toast('拉取完成：新增 ' + job.imported + '，合并 ' + job.merged + '，附件 ' + job.files)
           await loadChats()
+          void loadDsWeb()
           void loadDsLibrary(true)
+        } else if (job.status === 'cancelled') {
+          toast('任务已取消')
         } else {
           toast('拉取失败：' + (job.error || '未知错误'))
         }
         if ($('dsProgressWrap')) {
           setTimeout(function () { $('dsProgressWrap').classList.add('hidden') }, 2500)
         }
+        dsQueue = []
+        renderDsQueue()
       } catch (e) {
         dsJob = ''
         toast(e.message)
@@ -3880,88 +4084,39 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   }
 
   var startDsPull = async function (scope) {
+    if (!dsAccountId) { toast('先选择账号'); return }
     var ids = Object.keys(dsSelected).filter(function (id) { return dsSelected[id] })
     var syncable = dsItems.filter(function (item) { return item.syncable }).length
     if (scope === 'selected' && !ids.length) { toast('先勾选要拉取的会话'); return }
     if (scope === 'selected' && !confirm('拉取选中的 ' + ids.length + ' 条会话？')) return
     if (scope === 'syncable' && !confirm('拉取 ' + syncable + ' 条可同步会话？')) return
-    if (scope === 'all' && !confirm('全量拉取官方账号下的全部 ' + dsItems.length + ' 条会话？数量多时会持续几分钟。')) return
+    if (scope === 'all' && !confirm('全量拉取该账号下的全部 ' + dsItems.length + ' 条会话？会话多时会持续较久。')) return
     try {
-      var body = { mode: $('dsMode').value }
+      var body = { account: dsAccountId, mode: $('dsMode').value }
       if (scope === 'all') body.all = true
       else if (scope === 'syncable') body.syncable = true
       else body.ids = ids
       var r = await api('/api/v1/dsweb/pull', { method: 'POST', body: JSON.stringify(body) })
+      if (r.queued) {
+        toast('已加入异步队列（第 ' + (r.position || 1) + ' 位）')
+        await loadDsWeb()
+        return
+      }
       dsJob = r.job
       if ($('dsProgressWrap')) $('dsProgressWrap').classList.remove('hidden')
-      setText('dsProgressText', '已提交，等待远端响应…')
+      setText('dsProgressText', r.paceSec ? ('已提交，按每 ' + r.paceSec + ' 秒一条排队…') : '已提交，等待远端响应…')
       setText('dsProgressPct', '0%')
       if ($('dsFill')) $('dsFill').style.width = '0%'
       dsPoll()
     } catch (e) { toast(e.message) }
   }
 
-  var dsLoginJob = ''
-  var dsLoginTimer = null
-
-  var dsLoginBusy = function (busy) {
-    if ($('dsBrowserLogin')) $('dsBrowserLogin').disabled = Boolean(busy)
-    if ($('dsBrowserCancel')) $('dsBrowserCancel').classList.toggle('hidden', !busy)
-  }
-
-  var dsLoginPoll = function () {
-    if (dsLoginTimer) clearTimeout(dsLoginTimer)
-    dsLoginTimer = setTimeout(async function () {
-      if (!dsLoginJob) return
-      try {
-        var st = await api('/api/v1/dsweb/login/' + dsLoginJob)
-        if (st.status === 'waiting') {
-          setText('dsLoginState', '已打开浏览器窗口，请在其中完成 DeepSeek 登录…')
-          dsLoginPoll()
-          return
-        }
-        dsLoginJob = ''
-        dsLoginBusy(false)
-        if (st.status === 'done') {
-          setText('dsLoginState', '登录成功，账号已连接。')
-          toast('登录成功')
-          await loadDsWeb()
-          await loadDsLibrary(true)
-        } else {
-          setText('dsLoginState', st.error || '登录未完成，请重试或手动粘贴令牌。')
-          toast(st.error || '登录未完成')
-        }
-      } catch (e) {
-        dsLoginJob = ''
-        dsLoginBusy(false)
-        setText('dsLoginState', '查询登录状态失败：' + e.message)
-      }
-    }, 1500)
-  }
-
-  var startDsBrowserLogin = async function () {
-    dsLoginBusy(true)
-    setText('dsLoginState', '正在打开浏览器…')
+  var cancelDsJob = async function () {
+    if (!dsJob) { toast('当前没有任务'); return }
     try {
-      var r = await api('/api/v1/dsweb/login/start', { method: 'POST', body: '{}' })
-      dsLoginJob = r.id
-      setText('dsLoginState', '已打开浏览器窗口，请在其中完成 DeepSeek 登录…')
-      dsLoginPoll()
-    } catch (e) {
-      dsLoginBusy(false)
-      setText('dsLoginState', e.message)
-      toast(e.message)
-    }
-  }
-
-  var cancelDsBrowserLogin = async function () {
-    if (!dsLoginJob) return
-    try {
-      await api('/api/v1/dsweb/login/' + dsLoginJob + '/cancel', { method: 'POST', body: '{}' })
-    } catch (e) { /* 任务可能已结束 */ }
-    dsLoginJob = ''
-    dsLoginBusy(false)
-    setText('dsLoginState', '已取消登录。')
+      await api('/api/v1/dsweb/pull/' + dsJob + '/cancel', { method: 'POST', body: '{}' })
+      toast('已请求取消，当前这条处理完就停')
+    } catch (e) { toast(e.message) }
   }
 
   var switchSyncTab = function (name) {
@@ -3978,7 +4133,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     if (name === 'maint') renderOps()
     if (name === 'dsweb') {
       void loadDsWeb().then(function (status) {
-        if (status && status.connected && !dsItems.length) void loadDsLibrary(false)
+        if (status && (status.accounts || []).length && !dsItems.length) void loadDsLibrary(false)
       })
     }
   }
@@ -4362,36 +4517,19 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   }
 
   /* ---------------- 官方聊天记录 ---------------- */
-  if ($('dsConnect')) {
-    $('dsBrowserLogin').onclick = function () { void startDsBrowserLogin() }
-    $('dsBrowserCancel').onclick = function () { void cancelDsBrowserLogin() }
-    $('dsConnect').onclick = async function () {
-      var value = $('dsToken').value.trim()
-      if (!value) { toast('请粘贴 userToken'); return }
-      var btn = $('dsConnect')
-      var old = btn.textContent
-      btn.disabled = true
-      btn.textContent = '验证中…'
-      try {
-        var r = await api('/api/v1/dsweb/token', { method: 'POST', body: JSON.stringify({ token: value }) })
-        $('dsToken').value = ''
-        toast('已连接，首屏 ' + r.firstPage + ' 条')
-        await loadDsWeb()
-        await loadDsLibrary(true)
-      } catch (e) {
-        toast(e.message)
-      } finally {
-        btn.disabled = false
-        btn.textContent = old
-      }
+  if ($('dsAccount')) {
+    $('dsAccount').onchange = function () {
+      dsAccountId = $('dsAccount').value
+      dsItems = []
+      dsSelected = {}
+      dsFetchedAt = 0
+      renderDsList()
+      void loadDsWeb(dsAccountId)
+      void loadDsLibrary(false)
     }
-    $('dsDisconnect').onclick = async function () {
-      if (!confirm('断开后需要重新粘贴令牌，已拉取的会话不受影响。继续？')) return
-      try {
-        await api('/api/v1/dsweb/token', { method: 'DELETE' })
-        toast('已断开')
-        await loadDsWeb()
-      } catch (e) { toast(e.message) }
+    $('dsManage').onclick = function () {
+      switchTab('upstream')
+      switchUpTab('dsweb')
     }
     $('dsRefresh').onclick = function () { void loadDsLibrary(true) }
     $('dsSelectSyncable').onclick = function () {
@@ -4410,6 +4548,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     $('dsPullSelected').onclick = function () { void startDsPull('selected') }
     $('dsPullAll').onclick = function () { void startDsPull('all') }
     $('dsAutoSave').onclick = function () { void saveDsSchedule() }
+    $('dsAsyncSave').onclick = function () { void saveDsAsync() }
+    $('dsCancel').onclick = function () { void cancelDsJob() }
   }
 
   $('loginBtn').onclick = async function () {
@@ -4457,17 +4597,24 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   }
   if ($('upDsLogin')) {
     $('upDsLogin').onclick = function () { void startUpDsLogin() }
-    $('upDsDisconnect').onclick = async function () {
-      if (!confirm('断开后需要重新登录，已同步的会话不受影响。继续？')) return
+    $('upDsAddToken').onclick = async function () {
+      var value = $('upDsToken').value.trim()
+      if (!value) { toast('请粘贴 userToken'); return }
+      var btn = $('upDsAddToken')
+      btn.disabled = true
+      btn.textContent = '验证中…'
       try {
-        await api('/api/v1/dsweb/token', { method: 'DELETE' })
-        toast('已断开')
+        var r = await addUpDsAccount(value, $('upDsLabel').value.trim())
+        $('upDsToken').value = ''
+        $('upDsLabel').value = ''
+        toast(r.reused ? '这个账号已经在列表里，已刷新令牌' : ('已添加，首屏 ' + r.firstPage + ' 条'))
         void loadUpDsStatus()
-      } catch (e) { toast(e.message) }
-    }
-    $('upDsGo').onclick = function () {
-      switchTab('sync')
-      switchSyncTab('dsweb')
+      } catch (e) {
+        toast(e.message)
+      } finally {
+        btn.disabled = false
+        btn.textContent = '添加账号'
+      }
     }
   }
 
@@ -4566,6 +4713,15 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       await api('/web/settings', { method: 'POST', body: JSON.stringify({ settings: patch }) })
       toast('已保存')
       await load()
+    } catch (e) { toast(e.message) }
+  }
+
+  if ($('moreSettingsReset')) $('moreSettingsReset').onclick = async function () {
+    if (!confirm('把所有运行参数恢复为默认值？（账号、会话、附件不受影响）')) return
+    try {
+      await api('/web/settings/reset', { method: 'POST', body: '{}' })
+      toast('已恢复默认')
+      void loadMoreSettings()
     } catch (e) { toast(e.message) }
   }
 

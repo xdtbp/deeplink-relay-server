@@ -51,7 +51,7 @@ export class FileArchive {
   }
 
   /** 落盘并返回元数据；相同 sha256 只写一次 */
-  async save(userId, data, { name = '', mime = '' } = {}) {
+  async save(userId, data, { name = '', mime = '', remoteId = '' } = {}) {
     const size = data.length
     if (!size) throw Object.assign(new Error('空文件'), { status: 400, code: 'invalid_input' })
     if (size > config.files.maxBytes) {
@@ -80,6 +80,7 @@ export class FileArchive {
       mime: finalMime,
       name: safeName(name),
       isImage,
+      remoteId,
     })
     return {
       id,
@@ -99,7 +100,7 @@ export class FileArchive {
    * save() 的同步版本：导入聊天记录时在同步循环里逐张落图，
    * 逻辑与 save() 保持一致（同样的去重与嗅探），只是不 await。
    */
-  saveSync(userId, data, { name = '', mime = '' } = {}) {
+  saveSync(userId, data, { name = '', mime = '', remoteId = '' } = {}) {
     const size = data.length
     if (!size) throw Object.assign(new Error('空文件'), { status: 400, code: 'invalid_input' })
     if (size > config.files.maxBytes) {
@@ -124,6 +125,7 @@ export class FileArchive {
       mime: finalMime,
       name: safeName(name),
       isImage,
+      remoteId,
     })
     return { id, sha256: sha, size, mime: finalMime, name: safeName(name), is_image: Boolean(isImage) }
   }

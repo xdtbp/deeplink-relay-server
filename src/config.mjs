@@ -195,6 +195,11 @@ export const config = {
     /** 拉取并发与请求间隔，避免触发官方限流 */
     concurrency: num(process.env.RELAY_DSWEB_CONCURRENCY, 2),
     intervalMs: num(process.env.RELAY_DSWEB_INTERVAL_MS, 300),
+    /**
+     * 附件原件下载域名。官方前端的文件服务与主站不同域：
+     *   files.deepseek.com/api + signed_path + &ty=p（图片预览）/ &ty=r（原文件）
+     */
+    filesBase: str(process.env.RELAY_DSWEB_FILES_BASE, 'https://files.deepseek.com/api').replace(/\/+$/, ''),
   },
 
   /** 版本更新检查：只读远端元数据，不下载、不替换文件 */

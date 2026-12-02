@@ -1,23 +1,31 @@
 /**
- * 「官方聊天记录」接口：连接 DeepSeek 网页版账号、统计差异、批量/定时拉取。
+ * 「官方聊天记录」接口：账号管理、差异统计、批量/定时/异步拉取。
  *
  * 设计要点：
- *   - 差异按「会话 id」匹配；id 对不上时，若标题在本地唯一，则视为同一会话（用于官方导出/客户端改过 id 的情况）。
- *   - 可同步 = 本地没有这个对话，或官方 updated_at 比本地新。
- *   - 拉取任务在内存里跑，进度按 jobId 轮询；进程重启后任务丢失，已入库的数据不受影响。
- *   - 定时任务每 10 秒扫描一次，按每个账号自己的间隔触发；同一用户同时只跑一个任务。
+ *   - 账号在上游接口统一管理（一个用户可以连多个 DS 网页账号），本模块只按 id 取用；
+ *   - 差异按「会话 id」匹配；id 对不上时，若标题在本地唯一，则视为同一会话；
+ *   - 可同步 = 本地没有这个对话，或官方 updated_at 比本地新；
+ *   - 拉取时顺带把官方附件原件下载进本地归档（history_messages 只有元数据）；
+ *   - 定时任务每 10 秒扫描一次，每个账号按自己的间隔触发；
+ *   - 「异步拉取（全局）」只作用于账号的第一次拉取：按自定义秒数逐条排队，
+ *     并允许在已有任务时排队等待，而不是直接报 busy。
  */
 import { randomUUID } from 'node:crypto'
 import { config } from './config.mjs'
 import { SecretBox } from './crypto.mjs'
 import { fail, json, log, readJson } from './http.mjs'
-import { fetchRemoteConversation, listRemoteSessions, mergePayloads } from './dsweb.mjs'
+import { readSetting } from './settings.mjs'
+import { downloadRemoteFile, fetchRemoteConversation, listRemoteSessions, mergePayloads } from './dsweb.mjs'
 import { cancelBrowserLogin, loginStatus, startBrowserLogin } from './dsweb-login.mjs'
+import { listVoices, parsePcm, transcribePcm } from './dsweb-voice.mjs'
 
 const aad = (userId) => `dsweb:${userId}`
 const JOBS = new Map()
-const ACTIVE = new Map() // userId -> jobId
-const LIBRARY = new Map() // userId -> { at, items, total, syncable }
+const ACTIVE = new Map() // accountId -> jobId
+const QUEUE = [] // 等待中的拉取（仅异步模式）
+const LIBRARY = new Map() // `${userId}:${accountId}` -> { at, items, total, syncable }
+const NEXT_ALLOWED = new Map() // userId -> 下一个排队任务最早开始时间
+let queueTimer = null
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -26,17 +34,13 @@ const cleanup = setInterval(() => {
   for (const [id, job] of JOBS) {
     if (job.finishedAt && job.finishedAt < cutoff) JOBS.delete(id)
   }
-  for (const [userId, cache] of LIBRARY) {
-    if (Date.now() - cache.at > 30 * 60_000) LIBRARY.delete(userId)
+  for (const [key, cache] of LIBRARY) {
+    if (Date.now() - cache.at > 30 * 60_000) LIBRARY.delete(key)
   }
 }, 5 * 60_000)
 cleanup.unref()
 
-const getToken = (store, userId) => {
-  const row = store.getDsWebToken(userId)
-  if (!row) return { row: null, token: '' }
-  return { row, token: SecretBox.open(row.token_enc, aad(userId)) }
-}
+/* ------------------------------------------------------------ 账号 */
 
 const normalizeToken = (raw) => {
   let text = String(raw ?? '').trim()
@@ -53,6 +57,58 @@ const normalizeToken = (raw) => {
   return text.trim()
 }
 
+const scheduleView = (row) => ({
+  enabled: Boolean(row?.auto_enabled),
+  intervalSec: Number(row?.auto_interval_sec) || 300,
+  mode: row?.auto_mode === 'full' ? 'full' : 'incremental',
+  lastRun: Number(row?.auto_last_run) || 0,
+  lastSyncAt: Number(row?.last_sync_at) || 0,
+})
+
+const accountView = (row, activeJobId = '') => ({
+  id: row.id,
+  label: row.label || row.account || row.id,
+  account: row.account || '',
+  isDefault: Boolean(row.is_default),
+  lastSyncAt: Number(row.last_sync_at) || 0,
+  schedule: scheduleView(row),
+  activeJob: activeJobId || '',
+})
+
+const resolveAccount = (store, userId, accountId = '') => {
+  const row = accountId ? store.getDsWebAccount(userId, accountId) : store.getDefaultDsWebAccount(userId)
+  if (!row) return null
+  let token = ''
+  try {
+    token = SecretBox.open(row.token_enc, aad(userId))
+  } catch {
+    token = ''
+  }
+  return { row, id: row.id, userId, token }
+}
+
+const listAccounts = (store, userId) => {
+  const rows = store.listDsWebAccounts(userId)
+  const active = new Map()
+  for (const [accountId, jobId] of ACTIVE) active.set(accountId, jobId)
+  return rows.map((row) => accountView(row, active.get(row.id) ?? ''))
+}
+
+const findAccountByToken = (store, userId, token) => {
+  for (const brief of store.listDsWebAccounts(userId)) {
+    const row = store.getDsWebAccount(userId, brief.id)
+    if (!row) continue
+    try {
+      if (SecretBox.open(row.token_enc, aad(userId)) === token) return row
+    } catch {
+      /* 解密失败当没匹配 */
+    }
+  }
+  return null
+}
+
+/* ------------------------------------------------------------ 差异统计 */
+
 const normalizeTitle = (value) =>
   String(value ?? '')
     .replace(/\s+/g, ' ')
@@ -63,15 +119,16 @@ const normalizeTitle = (value) =>
  * 拉取完整远端列表并与本地比对。
  * 远端列表按官方分页顺序（更新时间倒序），同一账号 60 秒内复用缓存。
  */
-const buildLibrary = async (ctx, userId, token, { refresh = false, maxAgeMs = 60_000 } = {}) => {
-  const cached = LIBRARY.get(userId)
+const buildLibrary = async (ctx, account, { refresh = false, maxAgeMs = 60_000 } = {}) => {
+  const key = `${account.userId}:${account.id}`
+  const cached = LIBRARY.get(key)
   if (!refresh && cached && Date.now() - cached.at < maxAgeMs) return cached
 
   const remote = []
   const seen = new Set()
   let cursor = ''
   for (let page = 0; page < 500; page += 1) {
-    const listed = await listRemoteSessions(token, cursor)
+    const listed = await listRemoteSessions(account.token, cursor)
     for (const item of listed.sessions) {
       if (seen.has(item.id)) continue
       seen.add(item.id)
@@ -80,18 +137,18 @@ const buildLibrary = async (ctx, userId, token, { refresh = false, maxAgeMs = 60
     if (!listed.hasMore || !listed.sessions.length) break
     if (listed.cursor === cursor) break
     cursor = listed.cursor
-    await sleep(config.dsweb.intervalMs)
+    await sleep(Number(readSetting(ctx.store, 'dswebIntervalMs')) || config.dsweb.intervalMs)
   }
 
-  const localRows = ctx.store.listSessionIndex(userId).filter((row) => !row.deleted)
+  const localRows = ctx.store.listSessionIndex(account.userId).filter((row) => !row.deleted)
   const byId = new Map(localRows.map((row) => [row.id, row]))
   const byTitle = new Map()
   for (const row of localRows) {
-    const key = normalizeTitle(row.title)
-    if (!key) continue
-    const list = byTitle.get(key) ?? []
+    const title = normalizeTitle(row.title)
+    if (!title) continue
+    const list = byTitle.get(title) ?? []
     list.push(row)
-    byTitle.set(key, list)
+    byTitle.set(title, list)
   }
 
   const items = remote.map((item) => {
@@ -123,33 +180,8 @@ const buildLibrary = async (ctx, userId, token, { refresh = false, maxAgeMs = 60
     total: items.length,
     syncable: items.filter((item) => item.syncable).length,
   }
-  LIBRARY.set(userId, result)
+  LIBRARY.set(key, result)
   return result
-}
-
-const markArchived = (store, userId, payload) => {
-  const ids = new Set()
-  for (const message of payload?.messages ?? []) {
-    for (const file of message.files ?? []) {
-      if (typeof file?.id === 'string' && file.id.startsWith('file_')) ids.add(file.id)
-    }
-  }
-  if (!ids.size) return payload
-  const known = new Map(store.appFilesByIds(userId, [...ids]).map((row) => [row.id, row]))
-  for (const message of payload.messages ?? []) {
-    for (const file of message.files ?? []) {
-      const row = known.get(file.id)
-      if (row) {
-        file.archived = true
-        if (!file.size) file.size = row.size
-        if (!file.name) file.name = row.name
-        if (!file.mime) file.mime = row.mime
-      } else {
-        file.archived = false
-      }
-    }
-  }
-  return payload
 }
 
 const itemsFromLibrary = (library, scope) =>
@@ -157,13 +189,117 @@ const itemsFromLibrary = (library, scope) =>
     .filter((item) => (scope === 'syncable' ? item.syncable : true))
     .map((item) => ({ id: item.id, targetId: item.matchedBy === 'title' ? item.localId : item.id }))
 
-const runJob = async (job, ctx, token) => {
+/* ------------------------------------------------------------ 附件 */
+
+/**
+ * 同一用户的附件归档串行化：
+ * 并发 worker 同时命中同一个官方文件时，先查后写会重复插入并把前一条 REPLACE 掉。
+ * 这里用一条 Promise 链把「查重 + 落盘 + 打标」包起来，代价只是下载串行。
+ */
+const FILE_LOCKS = new Map()
+const withFileLock = (userId, task) => {
+  const prev = FILE_LOCKS.get(userId) || Promise.resolve()
+  const run = prev.then(task, task)
+  FILE_LOCKS.set(userId, run.then(() => {}, () => {}))
+  return run
+}
+
+/**
+ * 把官方附件下载进本地归档。
+ * 命中过的官方 id 直接复用（app_files.remote_id），重复拉取不会重复下载。
+ */
+const archiveRemoteFiles = async (ctx, job, payload) => {
+  const store = ctx.store
+  const archive = ctx.files
+  for (const message of payload?.messages ?? []) {
+    for (const file of message?.files ?? []) {
+      const remoteId = String(file?.remoteId || file?.id || '')
+      const official = remoteId.startsWith('file-')
+      if (!official) {
+        // 已经是本地归档 id，保持原样
+        file.archived = String(file?.id ?? '').startsWith('file_')
+        delete file.signedPath
+        continue
+      }
+      if (!archive) {
+        file.archived = false
+        job.fileSkipped += 1
+        delete file.signedPath
+        continue
+      }
+      // 之前拉过同一个官方附件：直接复用本地副本
+      const known = store.getAppFileByRemote(job.userId, remoteId)
+      if (known) {
+        file.remoteId = remoteId
+        file.id = known.id
+        file.size = known.size || file.size
+        file.name = known.name || file.name
+        file.mime = known.mime || file.mime
+        file.kind = known.is_image ? 'image' : 'file'
+        file.archived = true
+        delete file.signedPath
+        continue
+      }
+      if (job.withFiles === false) {
+        file.archived = false
+        delete file.signedPath
+        continue
+      }
+      try {
+        const got = await downloadRemoteFile(account_token(job), remoteId, {
+          isImage: file.kind === 'image' || /^image\//i.test(String(file.mime || '')),
+          name: file.name,
+          entry: file.signedPath
+            ? { id: remoteId, signed_path: file.signedPath, file_name: file.name }
+            : null,
+        })
+        const saved = archive.saveSync(job.userId, got.data, {
+          name: got.name || file.name || 'attachment',
+          mime: got.mime || file.mime || '',
+          remoteId,
+        })
+        file.remoteId = remoteId
+        file.id = saved.id
+        file.name = saved.name || file.name
+        file.mime = saved.mime || file.mime
+        file.size = saved.size
+        file.kind = saved.is_image ? 'image' : 'file'
+        file.archived = true
+        job.files += 1
+      } catch (error) {
+        file.archived = false
+        job.fileFailed += 1
+        if (job.fileErrors.length < 20) {
+          job.fileErrors.push(`${file.name || remoteId}: ${error?.message ?? String(error)}`)
+        }
+      } finally {
+        delete file.signedPath
+      }
+    }
+  }
+}
+
+/** 任务里只存了 token 的临时引用，避免把明文令牌挂在长生命周期的 job 上 */
+const account_token = (job) => job.__tokenRef?.value ?? ''
+
+/* ------------------------------------------------------------ 任务 */
+
+const activeJobForUser = (userId) => {
+  for (const jobId of ACTIVE.values()) {
+    const job = JOBS.get(jobId)
+    if (job && job.userId === userId && job.status === 'running') return job
+  }
+  return null
+}
+
+const runJob = async (job, ctx) => {
   const { store } = ctx
   const user = job.userId
+  const token = account_token(job)
   try {
     if (job.scope === 'all' || job.scope === 'syncable') {
       job.phase = 'listing'
-      const library = await buildLibrary(ctx, user, token, { refresh: true })
+      const library = await buildLibrary(ctx, { id: job.accountId, userId: user, token }, { refresh: true })
       job.items = itemsFromLibrary(library, job.scope)
       job.total = job.items.length
     }
@@ -178,7 +314,7 @@ const runJob = async (job, ctx, token) => {
         try {
           const remote = await fetchRemoteConversation(token, item.id)
           if (item.targetId && item.targetId !== remote.id) remote.id = item.targetId
-          markArchived(store, user, remote)
+          await withFileLock(job.userId, () => archiveRemoteFiles(ctx, job, remote))
           const localRow = store.getSession(user, remote.id)
           if (localRow) {
             if (job.syncMode === 'new') {
@@ -194,21 +330,37 @@ const runJob = async (job, ctx, token) => {
           }
         } catch (error) {
           job.failed += 1
+          if (error?.code === 'invalid_token') {
+            job.tokenInvalid = true
+            job.cancelled = true
+          }
           if (job.errors.length < 30) job.errors.push(`${item.id}: ${error?.message ?? String(error)}`)
         } finally {
           job.done += 1
-          await sleep(config.dsweb.intervalMs)
+          if (!job.cancelled && job.paceMs > 0) await sleep(job.paceMs)
         }
       }
     }
-    await Promise.all(Array.from({ length: Math.max(1, config.dsweb.concurrency) }, worker))
-    job.status = 'done'
-    job.phase = 'done'
+    await Promise.all(Array.from({ length: Math.max(1, job.concurrency) }, worker))
+    if (job.tokenInvalid) {
+      store.disableDsWebAuto(job.accountId)
+      log.warn('dsweb.token_invalid', { user, account: job.accountId, action: 'auto_disabled' })
+      job.status = 'error'
+      job.error = '令牌已失效，请重新登录；该账号的定时拉取已自动关闭'
+      job.phase = 'error'
+      job.finishedAt = Date.now()
+      return
+    }
+    job.status = job.cancelled ? 'cancelled' : 'done'
+    job.phase = job.status
     job.finishedAt = Date.now()
-    store.touchDsWebSync(user, job.finishedAt)
-    LIBRARY.delete(user)
+    if (!job.cancelled) {
+      store.touchDsWebSync(user, job.accountId, job.finishedAt)
+      LIBRARY.delete(`${user}:${job.accountId}`)
+    }
     log.info('dsweb.pull_done', {
       user,
+      account: job.accountId,
       scope: job.scope,
       origin: job.origin,
       total: job.total,
@@ -216,27 +368,40 @@ const runJob = async (job, ctx, token) => {
       merged: job.merged,
       skipped: job.skipped,
       failed: job.failed,
+      files: job.files,
+      fileFailed: job.fileFailed,
+      queued: job.queued,
     })
   } catch (error) {
     job.status = 'error'
     job.error = error?.message ?? String(error)
     job.finishedAt = Date.now()
-    log.warn('dsweb.pull_failed', { user, message: job.error })
+    log.warn('dsweb.pull_failed', { user, account: job.accountId, message: job.error })
   } finally {
-    if (ACTIVE.get(user) === job.id) ACTIVE.delete(user)
+    if (ACTIVE.get(job.accountId) === job.id) ACTIVE.delete(job.accountId)
     job.current = ''
+    job.__tokenRef = null
+    NEXT_ALLOWED.set(job.userId, Date.now() + job.paceMs)
+    if (QUEUE.length) scheduleQueue(ctx)
   }
 }
 
-const startJob = (ctx, userId, token, { scope = 'ids', items = [], syncMode = 'merge', origin = 'manual' }) => {
-  if (ACTIVE.has(userId)) return null
+const startJob = (ctx, account, { scope = 'ids', items = [], syncMode = 'merge', origin = 'manual', queued = false, withFiles = true, paceMs = 0, concurrency = 1 }) => {
+  if (ACTIVE.has(account.id)) return null
+  if (activeJobForUser(account.userId)) return null
   const job = {
     id: randomUUID().replace(/-/g, '').slice(0, 12),
-    userId,
+    userId: account.userId,
+    accountId: account.id,
+    accountLabel: account.row?.label || account.row?.account || account.id,
     scope,
     items,
     syncMode,
     origin,
+    queued,
+    withFiles,
+    paceMs,
+    concurrency,
     status: 'running',
     phase: scope === 'ids' ? 'pulling' : 'listing',
     total: items.length,
@@ -245,67 +410,275 @@ const startJob = (ctx, userId, token, { scope = 'ids', items = [], syncMode = 'm
     merged: 0,
     skipped: 0,
     failed: 0,
+    files: 0,
+    fileFailed: 0,
+    fileSkipped: 0,
     errors: [],
+    fileErrors: [],
     current: '',
     startedAt: Date.now(),
     finishedAt: 0,
     cancelled: false,
+    tokenInvalid: false,
+    // 只在进程内传递，不落库、不出接口
+    __tokenRef: { value: account.token },
   }
   JOBS.set(job.id, job)
-  ACTIVE.set(userId, job.id)
-  void runJob(job, ctx, token)
+  ACTIVE.set(account.id, job.id)
+  void runJob(job, ctx)
   return job
 }
 
-const scheduleView = (store, userId) => {
-  const row = store.getDsWebSchedule(userId)
-  return {
-    enabled: Boolean(row?.auto_enabled),
-    intervalSec: Number(row?.auto_interval_sec) || 300,
-    mode: row?.auto_mode === 'full' ? 'full' : 'incremental',
-    lastRun: Number(row?.auto_last_run) || 0,
-    lastSyncAt: Number(row?.last_sync_at) || 0,
+const jobView = (job) => ({
+  id: job.id,
+  account: job.accountId,
+  accountLabel: job.accountLabel,
+  status: job.status,
+  phase: job.phase,
+  scope: job.scope,
+  origin: job.origin,
+  queued: Boolean(job.queued),
+  tokenInvalid: Boolean(job.tokenInvalid),
+  total: job.total,
+  done: job.done,
+  imported: job.imported,
+  merged: job.merged,
+  skipped: job.skipped,
+  failed: job.failed,
+  files: job.files,
+  fileFailed: job.fileFailed,
+  fileSkipped: job.fileSkipped,
+  current: job.current,
+  errors: job.errors,
+  fileErrors: job.fileErrors,
+  startedAt: job.startedAt,
+  finishedAt: job.finishedAt,
+})
+
+/* ------------------------------------------------------------ 异步队列 */
+
+const queueView = (userId) =>
+  QUEUE.filter((item) => item.userId === userId).map((item, index) => ({
+    id: item.id,
+    account: item.accountId,
+    scope: item.scope,
+    position: index + 1,
+    queuedAt: item.queuedAt,
+  }))
+
+const enqueue = (ctx, item) => {
+  if (QUEUE.some((entry) => entry.accountId === item.accountId)) {
+    return QUEUE.find((entry) => entry.accountId === item.accountId)
   }
+  const entry = { ...item, id: randomUUID().replace(/-/g, '').slice(0, 10), queuedAt: Date.now() }
+  QUEUE.push(entry)
+  scheduleQueue(ctx)
+  return entry
+}
+
+const drainQueue = async (ctx) => {
+  if (!QUEUE.length) return
+  const next = QUEUE[0]
+  const account = resolveAccount(ctx.store, next.userId, next.accountId)
+  if (!account || !account.token) {
+    QUEUE.shift()
+    return
+  }
+  if (ACTIVE.has(account.id) || activeJobForUser(next.userId)) return
+  const waitUntil = Number(NEXT_ALLOWED.get(next.userId)) || 0
+  if (Date.now() < waitUntil) return
+  QUEUE.shift()
+  const prefs = ctx.store.getDsWebPrefs(next.userId)
+  const pace = Number(prefs?.async_interval_sec) || 5
+  startJob(ctx, account, {
+    scope: next.scope,
+    items: next.items,
+    syncMode: next.syncMode,
+    origin: next.origin,
+    queued: true,
+    withFiles: next.withFiles,
+    paceMs: pace * 1000,
+    concurrency: 1,
+  })
+}
+
+const scheduleQueue = (ctx) => {
+  if (queueTimer) return
+  queueTimer = setTimeout(() => {
+    queueTimer = null
+    void drainQueue(ctx).finally(() => {
+      if (QUEUE.length) scheduleQueue(ctx)
+    })
+  }, 2000)
+  if (queueTimer.unref) queueTimer.unref()
+}
+
+/* ------------------------------------------------------------ 路由 */
+
+const pushAccount = async (store, userId, { token, label, account, isDefault }) => {
+  const listed = await listRemoteSessions(token)
+  const existing = findAccountByToken(store, userId, token)
+  if (existing) {
+    store.setDsWebAccountToken(userId, existing.id, SecretBox.seal(token, aad(userId)), account || existing.account)
+    if (label) store.updateDsWebAccount(userId, existing.id, { label })
+    return { id: existing.id, reused: true, firstPage: listed.sessions.length }
+  }
+  const id = store.createDsWebAccount(userId, {
+    tokenEnc: SecretBox.seal(token, aad(userId)),
+    account: String(account ?? '').slice(0, 120),
+    label: String(label ?? '').slice(0, 60),
+    isDefault: Boolean(isDefault),
+  })
+  return { id, reused: false, firstPage: listed.sessions.length }
 }
 
 export const handleDsWeb = async (req, res, url, ctx, auth) => {
   const { store } = ctx
   const userId = auth.user.id
+  const q = url.searchParams
 
-  if (url.pathname === '/api/v1/dsweb/status' && req.method === 'GET') {
-    const { row, token } = getToken(store, userId)
+  if (url.pathname === '/api/v1/dsweb/accounts' && req.method === 'GET') {
     json(req, res, 200, {
-      connected: Boolean(row && token),
-      account: row?.account ?? '',
-      lastSyncAt: row?.last_sync_at ?? 0,
-      activeJob: ACTIVE.get(userId) ?? '',
-      schedule: scheduleView(store, userId),
+      accounts: listAccounts(store, userId),
+      queue: queueView(userId),
+      async: (() => {
+        const prefs = store.getDsWebPrefs(userId)
+        return { enabled: Boolean(prefs?.async_enabled), intervalSec: Number(prefs?.async_interval_sec) || 5 }
+      })(),
     })
     return
   }
 
-  if (url.pathname === '/api/v1/dsweb/schedule' && req.method === 'GET') {
-    json(req, res, 200, scheduleView(store, userId))
+  if (url.pathname === '/api/v1/dsweb/accounts' && req.method === 'POST') {
+    const body = await readJson(req, config.maxBody.json)
+    const token = normalizeToken(body?.token)
+    if (!token) {
+      fail(req, res, 400, 'invalid_token', '请粘贴 userToken')
+      return
+    }
+    try {
+      const result = await pushAccount(store, userId, {
+        token,
+        label: body?.label,
+        account: body?.account,
+        isDefault: body?.isDefault !== false,
+      })
+      store.audit(userId, 'dsweb.connect', result.id, result.reused ? '更新已有账号' : '新增账号', '')
+      json(req, res, 200, { ok: true, id: result.id, reused: result.reused, firstPage: result.firstPage })
+    } catch (error) {
+      fail(req, res, 400, error?.code || 'dsweb_failed', error?.message ?? '验证失败')
+    }
     return
   }
 
-  if (url.pathname === '/api/v1/dsweb/schedule' && req.method === 'PUT') {
+  const accountMatch = url.pathname.match(/^\/api\/v1\/dsweb\/accounts\/([A-Za-z0-9_]+)$/)
+  if (accountMatch && req.method === 'DELETE') {
+    const ok = store.deleteDsWebAccount(userId, accountMatch[1])
+    if (!ok) {
+      fail(req, res, 404, 'not_found', '账号不存在')
+      return
+    }
+    store.audit(userId, 'dsweb.disconnect', accountMatch[1], '', '')
+    json(req, res, 200, { ok: true })
+    return
+  }
+
+  if (accountMatch && req.method === 'PUT') {
+    const body = await readJson(req, config.maxBody.json)
+    const ok = store.updateDsWebAccount(userId, accountMatch[1], {
+      label: body?.label,
+      isDefault: Boolean(body?.isDefault),
+    })
+    if (!ok) {
+      fail(req, res, 404, 'not_found', '账号不存在')
+      return
+    }
+    json(req, res, 200, { ok: true, accounts: listAccounts(store, userId) })
+    return
+  }
+
+  const scheduleMatch = url.pathname.match(/^\/api\/v1\/dsweb\/accounts\/([A-Za-z0-9_]+)\/schedule$/)
+  if (scheduleMatch && (req.method === 'GET' || req.method === 'PUT')) {
+    const account = resolveAccount(store, userId, scheduleMatch[1])
+    if (!account) {
+      fail(req, res, 404, 'not_found', '账号不存在')
+      return
+    }
+    if (req.method === 'GET') {
+      json(req, res, 200, scheduleView(account.row))
+      return
+    }
     const body = await readJson(req, config.maxBody.json)
     const intervalSec = Math.min(86400, Math.max(30, Math.round(Number(body?.intervalSec) || 300)))
     const mode = body?.mode === 'full' ? 'full' : 'incremental'
-    const changed = store.saveDsWebSchedule(userId, { enabled: Boolean(body?.enabled), intervalSec, mode })
-    if (!changed) {
+    store.saveDsWebSchedule(account.id, { enabled: Boolean(body?.enabled), intervalSec, mode })
+    store.audit(userId, 'dsweb.schedule', account.id, `${body?.enabled ? 'on' : 'off'} / ${intervalSec}s / ${mode}`, '')
+    json(req, res, 200, scheduleView(store.getDsWebSchedule(account.id)))
+    return
+  }
+
+  if (url.pathname === '/api/v1/dsweb/async' && (req.method === 'GET' || req.method === 'PUT')) {
+    if (req.method === 'GET') {
+      const prefs = store.getDsWebPrefs(userId)
+      json(req, res, 200, { enabled: Boolean(prefs?.async_enabled), intervalSec: Number(prefs?.async_interval_sec) || 5 })
+      return
+    }
+    const body = await readJson(req, config.maxBody.json)
+    const intervalSec = Math.min(3600, Math.max(1, Math.round(Number(body?.intervalSec) || 5)))
+    store.saveDsWebPrefs(userId, { enabled: Boolean(body?.enabled), intervalSec })
+    store.audit(userId, 'dsweb.async', userId, `${body?.enabled ? 'on' : 'off'} / ${intervalSec}s`, '')
+    json(req, res, 200, { enabled: Boolean(body?.enabled), intervalSec })
+    return
+  }
+
+  if (url.pathname === '/api/v1/dsweb/status' && req.method === 'GET') {
+    const account = resolveAccount(store, userId, q.get('account') || '')
+    json(req, res, 200, {
+      connected: Boolean(account?.row && account.token),
+      account: account?.row?.account ?? '',
+      accountId: account?.id ?? '',
+      label: account?.row?.label ?? '',
+      lastSyncAt: Number(account?.row?.last_sync_at) || 0,
+      activeJob: account ? (ACTIVE.get(account.id) ?? '') : '',
+      schedule: scheduleView(account?.row),
+      accounts: listAccounts(store, userId),
+      queue: queueView(userId),
+      async: (() => {
+        const prefs = store.getDsWebPrefs(userId)
+        return { enabled: Boolean(prefs?.async_enabled), intervalSec: Number(prefs?.async_interval_sec) || 5 }
+      })(),
+    })
+    return
+  }
+
+  if (url.pathname === '/api/v1/dsweb/schedule' && (req.method === 'GET' || req.method === 'PUT')) {
+    const account = resolveAccount(store, userId, q.get('account') || '')
+    if (!account) {
       fail(req, res, 400, 'not_connected', '还没有连接 DeepSeek 账号')
       return
     }
-    store.audit(userId, 'dsweb.schedule', userId, `${body?.enabled ? 'on' : 'off'} / ${intervalSec}s / ${mode}`, '')
-    json(req, res, 200, scheduleView(store, userId))
+    if (req.method === 'GET') {
+      json(req, res, 200, scheduleView(account.row))
+      return
+    }
+    const body = await readJson(req, config.maxBody.json)
+    const intervalSec = Math.min(86400, Math.max(30, Math.round(Number(body?.intervalSec) || 300)))
+    const mode = body?.mode === 'full' ? 'full' : 'incremental'
+    store.saveDsWebSchedule(account.id, { enabled: Boolean(body?.enabled), intervalSec, mode })
+    store.audit(userId, 'dsweb.schedule', account.id, `${body?.enabled ? 'on' : 'off'} / ${intervalSec}s / ${mode}`, '')
+    json(req, res, 200, scheduleView(store.getDsWebSchedule(account.id)))
     return
   }
 
   if (url.pathname === '/api/v1/dsweb/login/start' && req.method === 'POST') {
+    const body = await readJson(req, config.maxBody.json).catch(() => ({}))
     try {
-      const id = await startBrowserLogin({ store, userId, dataDir: config.dataDir })
+      const id = await startBrowserLogin({
+        store,
+        userId,
+        dataDir: config.dataDir,
+        label: String(body?.label ?? '').slice(0, 60),
+      })
       json(req, res, 202, { id })
     } catch (error) {
       fail(req, res, error?.status || 500, error?.code || 'login_failed', error?.message ?? '无法打开登录窗口')
@@ -339,31 +712,37 @@ export const handleDsWeb = async (req, res, url, ctx, auth) => {
       return
     }
     try {
-      const listed = await listRemoteSessions(token)
-      store.saveDsWebToken(userId, SecretBox.seal(token, aad(userId)), String(body?.account ?? '').slice(0, 80))
-      store.audit(userId, 'dsweb.connect', userId, `首屏 ${listed.sessions.length} 条`, '')
-      json(req, res, 200, { ok: true, firstPage: listed.sessions.length, hasMore: listed.hasMore })
+      const result = await pushAccount(store, userId, {
+        token,
+        label: body?.label,
+        account: body?.account,
+        isDefault: true,
+      })
+      store.audit(userId, 'dsweb.connect', result.id, `首屏 ${result.firstPage} 条`, '')
+      json(req, res, 200, { ok: true, id: result.id, firstPage: result.firstPage, hasMore: false })
     } catch (error) {
       fail(req, res, 400, error?.code || 'dsweb_failed', error?.message ?? '验证失败')
     }
     return
   }
 
+  // 旧接口：断开默认账号
   if (url.pathname === '/api/v1/dsweb/token' && req.method === 'DELETE') {
-    store.deleteDsWebToken(userId)
-    store.audit(userId, 'dsweb.disconnect', userId, '', '')
+    const row = store.getDefaultDsWebAccount(userId)
+    if (row) store.deleteDsWebAccount(userId, row.id)
+    store.audit(userId, 'dsweb.disconnect', row?.id ?? '', '', '')
     json(req, res, 200, { ok: true })
     return
   }
 
   if (url.pathname === '/api/v1/dsweb/sessions' && req.method === 'GET') {
-    const { token } = getToken(store, userId)
-    if (!token) {
+    const account = resolveAccount(store, userId, q.get('account') || '')
+    if (!account?.token) {
       fail(req, res, 400, 'not_connected', '还没有连接 DeepSeek 账号')
       return
     }
     try {
-      const listed = await listRemoteSessions(token, url.searchParams.get('cursor') ?? '')
+      const listed = await listRemoteSessions(account.token, q.get('cursor') ?? '')
       json(req, res, 200, listed)
     } catch (error) {
       fail(req, res, 400, error?.code || 'dsweb_failed', error?.message ?? '读取失败')
@@ -372,19 +751,20 @@ export const handleDsWeb = async (req, res, url, ctx, auth) => {
   }
 
   if (url.pathname === '/api/v1/dsweb/library' && req.method === 'GET') {
-    const { token } = getToken(store, userId)
-    if (!token) {
+    const account = resolveAccount(store, userId, q.get('account') || '')
+    if (!account?.token) {
       fail(req, res, 400, 'not_connected', '还没有连接 DeepSeek 账号')
       return
     }
     try {
-      const library = await buildLibrary(ctx, userId, token, { refresh: url.searchParams.get('refresh') === '1' })
+      const library = await buildLibrary(ctx, account, { refresh: q.get('refresh') === '1' })
       json(req, res, 200, {
+        account: account.id,
         items: library.items,
         total: library.total,
         syncable: library.syncable,
         fetchedAt: library.at,
-        activeJob: ACTIVE.get(userId) ?? '',
+        activeJob: ACTIVE.get(account.id) ?? '',
       })
     } catch (error) {
       fail(req, res, 400, error?.code || 'dsweb_failed', error?.message ?? '读取失败')
@@ -394,16 +774,19 @@ export const handleDsWeb = async (req, res, url, ctx, auth) => {
 
   if (url.pathname === '/api/v1/dsweb/pull' && req.method === 'POST') {
     const body = await readJson(req, config.maxBody.json)
-    const { token } = getToken(store, userId)
-    if (!token) {
+    const account = resolveAccount(store, userId, body?.account || '')
+    if (!account?.token) {
       fail(req, res, 400, 'not_connected', '还没有连接 DeepSeek 账号')
       return
     }
-    if (ACTIVE.has(userId)) {
-      fail(req, res, 409, 'busy', '已有拉取任务在运行')
-      return
-    }
+    const prefs = store.getDsWebPrefs(userId)
+    const asyncEnabled = Boolean(prefs?.async_enabled)
+    const firstPull = !Number(account.row.last_sync_at)
+    const paceSec = Math.max(1, Number(prefs?.async_interval_sec) || 5)
+    const asyncPace = asyncEnabled && firstPull
+
     const syncMode = body?.mode === 'new' ? 'new' : 'merge'
+    const withFiles = body?.withFiles !== false
     let scope = 'ids'
     let items = []
     if (body?.syncable === true) scope = 'syncable'
@@ -415,14 +798,53 @@ export const handleDsWeb = async (req, res, url, ctx, auth) => {
         return
       }
       // 选中项若来自「标题匹配」，尽量合并到本地同标题会话，避免重复
-      const library = LIBRARY.get(userId)
+      const library = LIBRARY.get(`${userId}:${account.id}`)
       const byId = new Map((library?.items ?? []).map((item) => [item.id, item]))
       items = ids.map((id) => {
         const hit = byId.get(id)
         return { id, targetId: hit?.matchedBy === 'title' ? hit.localId : id }
       })
     }
-    const job = startJob(ctx, userId, token, { scope, items, syncMode })
+
+    const base = { scope, items, syncMode, withFiles }
+    // 异步模式：首次拉取按自定义间隔逐条跑，已有任务时排队而不是报 busy
+    if (asyncPace) {
+      if (ACTIVE.has(account.id) || activeJobForUser(userId)) {
+        const entry = enqueue(ctx, { ...base, userId, accountId: account.id, origin: 'manual' })
+        json(req, res, 202, {
+          queued: true,
+          id: entry?.id ?? '',
+          position: queueView(userId).find((item) => item.id === entry?.id)?.position ?? 0,
+          total: items.length,
+          scope,
+        })
+        return
+      }
+      const job = startJob(ctx, account, {
+        ...base,
+        origin: 'manual',
+        paceMs: paceSec * 1000,
+        concurrency: 1,
+      })
+      if (!job) {
+        const entry = enqueue(ctx, { ...base, userId, accountId: account.id, origin: 'manual' })
+        json(req, res, 202, { queued: true, id: entry?.id ?? '', position: 1, total: items.length, scope })
+        return
+      }
+      json(req, res, 202, { job: job.id, total: job.total, scope, paceSec })
+      return
+    }
+
+    if (ACTIVE.has(account.id) || activeJobForUser(userId)) {
+      fail(req, res, 409, 'busy', '已有拉取任务在运行')
+      return
+    }
+    const job = startJob(ctx, account, {
+      ...base,
+      origin: 'manual',
+      paceMs: Number(readSetting(store, 'dswebIntervalMs')) || config.dsweb.intervalMs,
+      concurrency: Math.min(8, Math.max(1, Number(readSetting(store, 'dswebConcurrency')) || config.dsweb.concurrency)),
+    })
     if (!job) {
       fail(req, res, 409, 'busy', '已有拉取任务在运行')
       return
@@ -438,30 +860,84 @@ export const handleDsWeb = async (req, res, url, ctx, auth) => {
       fail(req, res, 404, 'not_found', '任务不存在或已过期')
       return
     }
-    json(req, res, 200, {
-      id: job.id,
-      status: job.status,
-      phase: job.phase,
-      scope: job.scope,
-      origin: job.origin,
-      total: job.total,
-      done: job.done,
-      imported: job.imported,
-      merged: job.merged,
-      skipped: job.skipped,
-      failed: job.failed,
-      current: job.current,
-      errors: job.errors,
-      startedAt: job.startedAt,
-      finishedAt: job.finishedAt,
-    })
+    json(req, res, 200, jobView(job))
+    return
+  }
+
+  const cancelJobMatch = url.pathname.match(/^\/api\/v1\/dsweb\/pull\/([A-Za-z0-9]+)\/cancel$/)
+  if (cancelJobMatch && req.method === 'POST') {
+    const job = JOBS.get(cancelJobMatch[1])
+    if (!job || job.userId !== userId) {
+      fail(req, res, 404, 'not_found', '任务不存在或已过期')
+      return
+    }
+    if (job.status === 'running') job.cancelled = true
+    json(req, res, 200, jobView(job))
+    return
+  }
+
+  /* ------------------------------------------------------------ 语音（实验性） */
+
+  if (url.pathname === '/api/v1/dsweb/voice/voices' && req.method === 'GET') {
+    const account = resolveAccount(store, userId, q.get('account') || '')
+    if (!account?.token) {
+      fail(req, res, 400, 'not_connected', '还没有连接 DeepSeek 账号')
+      return
+    }
+    try {
+      const voices = await listVoices(account.token)
+      json(req, res, 200, { voices, experimental: true })
+    } catch (error) {
+      fail(req, res, error?.status || 400, error?.code || 'voice_failed', error?.message ?? '读取失败')
+    }
+    return
+  }
+
+  if (url.pathname === '/api/v1/dsweb/voice/asr' && req.method === 'POST') {
+    const account = resolveAccount(store, userId, q.get('account') || '')
+    if (!account?.token) {
+      fail(req, res, 400, 'not_connected', '还没有连接 DeepSeek 账号')
+      return
+    }
+    let body
+    try {
+      body = await readRawBody(req, 10 * 1024 * 1024)
+    } catch (error) {
+      fail(req, res, 413, 'payload_too_large', error.message)
+      return
+    }
+    try {
+      const parsed = parsePcm(body)
+      const out = await transcribePcm(account.token, parsed.pcm, { rate: parsed.rate })
+      json(req, res, 200, out)
+    } catch (error) {
+      fail(req, res, error?.status || 500, error?.code || 'voice_failed', error?.message ?? '识别失败')
+    }
     return
   }
 
   fail(req, res, 404, 'not_found', '接口不存在')
 }
 
-/** 定时拉取：每 10 秒扫描一次，按账号自己的间隔触发增量/全量任务 */
+/** 语音上传是裸 PCM/WAV，不走 JSON 解析 */
+const readRawBody = (req, limit) =>
+  new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > limit) {
+        reject(new Error('音频超过 10MB 上限'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', reject)
+  })
+
+/** 定时拉取：每 10 秒扫描一次，每个账号按自己的间隔触发增量/全量任务 */
 export const startDsWebScheduler = (ctx) => {
   const timer = setInterval(() => {
     let rows = []
@@ -471,20 +947,28 @@ export const startDsWebScheduler = (ctx) => {
       return
     }
     for (const row of rows) {
-      const userId = row.user_id
-      if (ACTIVE.has(userId)) continue
+      if (ACTIVE.has(row.id)) continue
+      if (activeJobForUser(row.user_id)) continue
       const intervalMs = Math.max(30, Number(row.auto_interval_sec) || 300) * 1000
       const lastRun = Number(row.auto_last_run) || 0
       if (Date.now() - lastRun < intervalMs) continue
-      const token = SecretBox.open(row.token_enc, aad(userId))
+      let token = ''
+      try {
+        token = SecretBox.open(row.token_enc, aad(row.user_id))
+      } catch {
+        continue
+      }
       if (!token) continue
-      ctx.store.touchDsWebAutoRun(userId, Date.now())
-      const job = startJob(ctx, userId, token, {
+      ctx.store.touchDsWebAutoRun(row.id, Date.now())
+      const account = { id: row.id, userId: row.user_id, token, row }
+      const job = startJob(ctx, account, {
         scope: row.auto_mode === 'full' ? 'all' : 'syncable',
         syncMode: 'merge',
         origin: 'auto',
+        paceMs: Number(readSetting(ctx.store, 'dswebIntervalMs')) || config.dsweb.intervalMs,
+        concurrency: Math.min(8, Math.max(1, Number(readSetting(ctx.store, 'dswebConcurrency')) || config.dsweb.concurrency)),
       })
-      if (job) log.info('dsweb.auto_start', { user: userId, job: job.id, scope: job.scope })
+      if (job) log.info('dsweb.auto_start', { user: row.user_id, account: row.id, job: job.id, scope: job.scope })
     }
   }, 10_000)
   timer.unref()

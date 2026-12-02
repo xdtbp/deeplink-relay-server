@@ -102,6 +102,75 @@ const fileIdOf = (entry) => {
   return ''
 }
 
+/**
+ * 官方附件原件下载。
+ *
+ * history_messages 只给元数据，真正的字节要去文件服务：
+ *   https://files.deepseek.com/api + signed_path + &ty=p（图片）/ &ty=r（其它文件）
+ * signed_path 里的 state 有有效期，过期就重新 fetch_files 换一份。
+ */
+const FILE_HEADERS = {
+  'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+}
+
+export const remoteFileUrl = (entry, type) => {
+  const signed = String(entry?.signed_path ?? entry?.signedPath ?? '')
+  if (!signed) return ''
+  const sep = signed.includes('?') ? '&' : '?'
+  return `${config.dsweb.filesBase}${signed}${sep}ty=${type}`
+}
+
+/** 取一份最新的签名信息；失败时退回历史里的条目 */
+const freshFileEntry = async (token, fileId, fallback) => {
+  try {
+    const data = await call(token, `/api/v0/file/fetch_files?file_ids=${encodeURIComponent(fileId)}`)
+    const list = Array.isArray(data?.files) ? data.files : []
+    const hit = list.find((item) => item?.id === fileId) ?? list[0]
+    if (hit) return hit
+  } catch {
+    /* 用调用方传入的兜底条目继续尝试 */
+  }
+  return fallback ?? null
+}
+
+/**
+ * 下载一个官方附件，返回 { data, name, mime }。
+ * 图片只能用 ty=p（ty=r 会 400），其它文件反过来——所以两种都试一遍。
+ */
+export const downloadRemoteFile = async (token, fileId, { isImage = false, name = '', entry = null } = {}) => {
+  if (!fileId) throw failure('附件缺少 id', 0, 'file')
+  const fresh = await freshFileEntry(token, fileId, entry && entry.signed_path ? entry : null)
+  const order = isImage ? ['p', 'r'] : ['r', 'p']
+  let last = ''
+  for (const type of order) {
+    const url = remoteFileUrl(fresh, type)
+    if (!url) {
+      last = '没有可用的签名地址'
+      continue
+    }
+    try {
+      const res = await fetch(url, { headers: FILE_HEADERS, signal: AbortSignal.timeout(config.dsweb.timeoutMs) })
+      if (!res.ok) {
+        last = `HTTP ${res.status}`
+        continue
+      }
+      const data = Buffer.from(await res.arrayBuffer())
+      if (!data.length) {
+        last = '文件内容为空'
+        continue
+      }
+      return {
+        data,
+        name: String(fresh?.file_name ?? name ?? 'attachment'),
+        mime: String(fresh?.mime_type ?? res.headers.get('content-type') ?? ''),
+      }
+    } catch (error) {
+      last = error?.message ?? String(error)
+    }
+  }
+  throw failure(`附件下载失败：${last || '未知错误'}`, 0, 'file')
+}
+
 /** 官方 history_messages → 本项目 payload */
 export const conversationToPayload = (detail) => {
   const session = detail?.chat_session ?? {}
@@ -133,6 +202,8 @@ export const conversationToPayload = (detail) => {
         for (const entry of fragment.files) {
           const id = fileIdOf(entry)
           files.push({
+            // 官方 id（file-xxx）先放在 remoteId；下载成功后再把 id 换成本地归档 id
+            remoteId: id,
             id,
             kind: entry?.is_image ? 'image' : 'file',
             name: String(entry?.file_name ?? '附件').slice(0, 160),
@@ -141,6 +212,8 @@ export const conversationToPayload = (detail) => {
             width: Number(entry?.width ?? 0) || 0,
             height: Number(entry?.height ?? 0) || 0,
             archived: false,
+            // 仅内存里用于下载兜底，落库前会删掉
+            signedPath: String(entry?.signed_path ?? ''),
           })
         }
       }

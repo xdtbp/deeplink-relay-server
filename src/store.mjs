@@ -252,7 +252,7 @@ export class Store {
   #migrate() {
     const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
     // 迁移脚本整体幂等（add 会先查列是否存在），所以只在已是最新版本时跳过
-    if (version >= 10) return
+    if (version >= 11) return
     const columns = (table) =>
       new Set(this.#db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name))
     const add = (table, column, ddl) => {
@@ -315,6 +315,53 @@ export class Store {
     add('ds_web_tokens', 'auto_mode', "auto_mode TEXT NOT NULL DEFAULT 'incremental'")
     add('ds_web_tokens', 'auto_last_run', 'auto_last_run INTEGER NOT NULL DEFAULT 0')
     this.#db.exec('PRAGMA user_version = 10;')
+    // v11：DS 网页账号支持多账号（账号在上游接口统一管理，每账号独立定时同步）
+    //      app_files.remote_id 记录官方附件 id，重复拉取时不再重复下载
+    add('app_files', 'remote_id', "remote_id TEXT NOT NULL DEFAULT ''")
+    this.#db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_app_files_remote ON app_files(user_id, remote_id) WHERE remote_id <> \'\'')
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS ds_web_accounts (
+      id                TEXT PRIMARY KEY,
+      user_id           TEXT NOT NULL,
+      label             TEXT NOT NULL DEFAULT '',
+      account           TEXT NOT NULL DEFAULT '',
+      token_enc         TEXT NOT NULL,
+      is_default        INTEGER NOT NULL DEFAULT 0,
+      last_sync_at      INTEGER NOT NULL DEFAULT 0,
+      auto_enabled      INTEGER NOT NULL DEFAULT 0,
+      auto_interval_sec INTEGER NOT NULL DEFAULT 300,
+      auto_mode         TEXT NOT NULL DEFAULT 'incremental',
+      auto_last_run     INTEGER NOT NULL DEFAULT 0,
+      created_at        INTEGER NOT NULL,
+      updated_at        INTEGER NOT NULL
+    )`)
+    this.#db.exec('CREATE INDEX IF NOT EXISTS idx_ds_web_accounts_user ON ds_web_accounts(user_id)')
+    // v11：每用户的「异步拉取（全局）」偏好
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS ds_web_prefs (
+      user_id             TEXT PRIMARY KEY,
+      async_enabled       INTEGER NOT NULL DEFAULT 0,
+      async_interval_sec  INTEGER NOT NULL DEFAULT 5,
+      updated_at          INTEGER NOT NULL
+    )`)
+    // 旧单账号数据搬过来；一次性，之后 ds_web_tokens 只读不再写
+    if (this.#db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='ds_web_tokens'").get()) {
+      const migrate = this.#db.prepare(`INSERT OR IGNORE INTO ds_web_accounts
+        (id, user_id, label, account, token_enc, is_default, last_sync_at,
+         auto_enabled, auto_interval_sec, auto_mode, auto_last_run, created_at, updated_at)
+        VALUES (?, ?, '', ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`)
+      for (const row of this.#db.prepare('SELECT * FROM ds_web_tokens').all()) {
+        migrate.run(
+          newId('dsa'), row.user_id, row.account ?? '', row.token_enc,
+          Number(row.last_sync_at) || 0,
+          Number(row.auto_enabled) || 0,
+          Number(row.auto_interval_sec) || 300,
+          row.auto_mode === 'full' ? 'full' : 'incremental',
+          Number(row.auto_last_run) || 0,
+          Number(row.created_at) || now(),
+          Number(row.updated_at) || now()
+        )
+      }
+    }
+    this.#db.exec('PRAGMA user_version = 11;')
   }
 
   #stmt(sql) {
@@ -389,12 +436,20 @@ export class Store {
 
   /* ------------------------------------------------------------ 文件归档 */
 
-  insertAppFile({ id, userId, sha, storageKey, size, mime, name, isImage }) {
+  insertAppFile({ id, userId, sha, storageKey, size, mime, name, isImage, remoteId = '' }) {
     return this.#stmt(
       `INSERT OR REPLACE INTO app_files
-       (id, user_id, sha256, storage_key, size, mime, name, is_image, deleted, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
-    ).run(id, userId, sha, storageKey, size, mime, name, isImage, now()).changes
+       (id, user_id, sha256, storage_key, size, mime, name, is_image, remote_id, deleted, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+    ).run(id, userId, sha, storageKey, size, mime, name, isImage, String(remoteId || ''), now()).changes
+  }
+
+  getAppFileByRemote(userId, remoteId) {
+    if (!remoteId) return null
+    return this.#stmt(
+      `SELECT id, user_id, sha256, storage_key, size, mime, name, is_image, remote_id, deleted, created_at
+       FROM app_files WHERE user_id = ? AND remote_id = ? AND deleted = 0`
+    ).get(userId, remoteId) ?? null
   }
 
   getAppFile(userId, id) {
@@ -634,6 +689,13 @@ export class Store {
     ).run(key, String(value))
   }
 
+  deleteSettings(keys) {
+    const list = Array.isArray(keys) ? keys : [keys]
+    if (!list.length) return 0
+    const marks = list.map(() => '?').join(',')
+    return this.#stmt(`DELETE FROM settings WHERE key IN (${marks})`).run(...list).changes
+  }
+
   /* ------------------------------------------------------------ 上游 */
 
   listUpstreams() {
@@ -818,54 +880,149 @@ export class Store {
   /* ------------------------------------------------------------ DSH 账号 */
 
   /* ---------------------------------------------------- DeepSeek 网页版账号 */
-  saveDsWebToken(userId, tokenEnc, account = '') {
-    const at = now()
-    this.#stmt(
-      `INSERT INTO ds_web_tokens (user_id, token_enc, account, last_sync_at, created_at, updated_at)
-       VALUES (?, ?, ?, 0, ?, ?)
-       ON CONFLICT(user_id) DO UPDATE SET
-         token_enc = excluded.token_enc,
-         account = excluded.account,
-         updated_at = excluded.updated_at`
-    ).run(userId, tokenEnc, account, at, at)
-  }
 
-  getDsWebToken(userId) {
-    return this.#stmt('SELECT * FROM ds_web_tokens WHERE user_id = ?').get(userId) ?? null
-  }
-
-  deleteDsWebToken(userId) {
-    return this.#stmt('DELETE FROM ds_web_tokens WHERE user_id = ?').run(userId).changes > 0
-  }
-
-  touchDsWebSync(userId, at = Date.now()) {
-    this.#stmt('UPDATE ds_web_tokens SET last_sync_at = ? WHERE user_id = ?').run(at, userId)
-  }
-
-  getDsWebSchedule(userId) {
+  /** 账号列表（不带令牌），默认账号排最前 */
+  listDsWebAccounts(userId) {
     return this.#stmt(
-      `SELECT auto_enabled, auto_interval_sec, auto_mode, auto_last_run, last_sync_at
-       FROM ds_web_tokens WHERE user_id = ?`
+      `SELECT id, user_id, label, account, is_default, last_sync_at,
+              auto_enabled, auto_interval_sec, auto_mode, auto_last_run, created_at, updated_at
+       FROM ds_web_accounts WHERE user_id = ?
+       ORDER BY is_default DESC, created_at`
+    ).all(userId)
+  }
+
+  getDsWebAccount(userId, id) {
+    return this.#stmt('SELECT * FROM ds_web_accounts WHERE user_id = ? AND id = ?').get(userId, id) ?? null
+  }
+
+  getDefaultDsWebAccount(userId) {
+    return this.#stmt(
+      'SELECT * FROM ds_web_accounts WHERE user_id = ? ORDER BY is_default DESC, created_at LIMIT 1'
     ).get(userId) ?? null
   }
 
-  saveDsWebSchedule(userId, { enabled, intervalSec, mode }) {
-    return this.#stmt(
-      `UPDATE ds_web_tokens
-       SET auto_enabled = ?, auto_interval_sec = ?, auto_mode = ?, updated_at = ?
-       WHERE user_id = ?`
-    ).run(enabled ? 1 : 0, intervalSec, mode, now(), userId).changes
+  /** 新建账号；第一个账号自动成为默认 */
+  createDsWebAccount(userId, { tokenEnc, account = '', label = '', isDefault = false }) {
+    const id = newId('dsa')
+    const at = now()
+    this.#write(() => {
+      const empty = !this.#stmt('SELECT id FROM ds_web_accounts WHERE user_id = ? LIMIT 1').get(userId)
+      if (isDefault || empty) this.#stmt('UPDATE ds_web_accounts SET is_default = 0 WHERE user_id = ?').run(userId)
+      this.#stmt(
+        `INSERT INTO ds_web_accounts
+         (id, user_id, label, account, token_enc, is_default, last_sync_at,
+          auto_enabled, auto_interval_sec, auto_mode, auto_last_run, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, 0, 300, 'incremental', 0, ?, ?)`
+      ).run(id, userId, String(label).slice(0, 60), String(account).slice(0, 120), tokenEnc, isDefault || empty ? 1 : 0, at, at)
+    })
+    return id
   }
 
-  /** 定时任务扫描：只取启用了自动拉取的账号（含加密令牌，调用方自行解密） */
+  updateDsWebAccount(userId, id, { label, isDefault, account } = {}) {
+    const row = this.getDsWebAccount(userId, id)
+    if (!row) return false
+    this.#write(() => {
+      if (isDefault) this.#stmt('UPDATE ds_web_accounts SET is_default = 0 WHERE user_id = ?').run(userId)
+      this.#stmt(
+        `UPDATE ds_web_accounts
+         SET label = ?, account = ?, is_default = ?, updated_at = ?
+         WHERE user_id = ? AND id = ?`
+      ).run(
+        label === undefined ? row.label : String(label).slice(0, 60),
+        account === undefined ? row.account : String(account).slice(0, 120),
+        isDefault ? 1 : row.is_default,
+        now(), userId, id
+      )
+    })
+    return true
+  }
+
+  /** 删除账号；若删的是默认账号，把最早创建的另一个提为默认 */
+  deleteDsWebAccount(userId, id) {
+    return this.#write(() => {
+      const row = this.getDsWebAccount(userId, id)
+      if (!row) return false
+      this.#stmt('DELETE FROM ds_web_accounts WHERE user_id = ? AND id = ?').run(userId, id)
+      if (row.is_default) {
+        const next = this.#stmt(
+          'SELECT id FROM ds_web_accounts WHERE user_id = ? ORDER BY created_at LIMIT 1'
+        ).get(userId)
+        if (next) this.#stmt('UPDATE ds_web_accounts SET is_default = 1 WHERE id = ?').run(next.id)
+      }
+      return true
+    })
+  }
+
+  /** 兼容旧接口：默认账号 */
+  getDsWebToken(userId) {
+    return this.getDefaultDsWebAccount(userId)
+  }
+
+  /** 兼容旧接口：覆盖默认账号，没有就新建 */
+  saveDsWebToken(userId, tokenEnc, account = '') {
+    const def = this.getDefaultDsWebAccount(userId)
+    if (!def) return this.createDsWebAccount(userId, { tokenEnc, account, isDefault: true })
+    this.#stmt('UPDATE ds_web_accounts SET token_enc = ?, account = ?, updated_at = ? WHERE id = ?')
+      .run(tokenEnc, String(account).slice(0, 120), now(), def.id)
+    return def.id
+  }
+
+  touchDsWebSync(userId, accountId, at = Date.now()) {
+    this.#stmt('UPDATE ds_web_accounts SET last_sync_at = ? WHERE user_id = ? AND id = ?')
+      .run(at, userId, accountId)
+  }
+
+  setDsWebAccountToken(userId, accountId, tokenEnc, account = '') {
+    this.#stmt('UPDATE ds_web_accounts SET token_enc = ?, account = ?, updated_at = ? WHERE user_id = ? AND id = ?')
+      .run(tokenEnc, String(account).slice(0, 120), now(), userId, accountId)
+  }
+
+  getDsWebSchedule(accountId) {
+    return this.#stmt(
+      `SELECT id, auto_enabled, auto_interval_sec, auto_mode, auto_last_run, last_sync_at
+       FROM ds_web_accounts WHERE id = ?`
+    ).get(accountId) ?? null
+  }
+
+  saveDsWebSchedule(accountId, { enabled, intervalSec, mode }) {
+    return this.#stmt(
+      `UPDATE ds_web_accounts
+       SET auto_enabled = ?, auto_interval_sec = ?, auto_mode = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(enabled ? 1 : 0, intervalSec, mode, now(), accountId).changes
+  }
+
+  /** 定时任务扫描：所有启用了自动拉取的账号（含加密令牌，调用方自行解密） */
   listAutoDsWeb() {
     return this.#stmt(
-      `SELECT * FROM ds_web_tokens WHERE auto_enabled = 1 AND auto_interval_sec > 0`
+      `SELECT id, user_id, token_enc, auto_enabled, auto_interval_sec, auto_mode, auto_last_run
+       FROM ds_web_accounts WHERE auto_enabled = 1 AND auto_interval_sec > 0`
     ).all()
   }
 
-  touchDsWebAutoRun(userId, at = Date.now()) {
-    this.#stmt('UPDATE ds_web_tokens SET auto_last_run = ? WHERE user_id = ?').run(at, userId)
+  touchDsWebAutoRun(accountId, at = Date.now()) {
+    this.#stmt('UPDATE ds_web_accounts SET auto_last_run = ? WHERE id = ?').run(at, accountId)
+  }
+
+  /** 令牌失效时停掉自动拉取，避免每几分钟失败一次刷日志 */
+  disableDsWebAuto(accountId) {
+    return this.#stmt('UPDATE ds_web_accounts SET auto_enabled = 0, updated_at = ? WHERE id = ?')
+      .run(now(), accountId).changes
+  }
+
+  getDsWebPrefs(userId) {
+    return this.#stmt('SELECT * FROM ds_web_prefs WHERE user_id = ?').get(userId) ?? null
+  }
+
+  saveDsWebPrefs(userId, { enabled, intervalSec }) {
+    this.#stmt(
+      `INSERT INTO ds_web_prefs (user_id, async_enabled, async_interval_sec, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         async_enabled = excluded.async_enabled,
+         async_interval_sec = excluded.async_interval_sec,
+         updated_at = excluded.updated_at`
+    ).run(userId, enabled ? 1 : 0, intervalSec, now())
   }
 
   listDsh(userId) {    return this.#stmt(

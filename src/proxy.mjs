@@ -25,6 +25,7 @@ import {
 } from './capabilities.mjs'
 import { tokenCapabilities } from './auth.mjs'
 import { handleDsWebChat } from './dsweb-proxy.mjs'
+import { readSetting } from './settings.mjs'
 import { SecretBox } from './crypto.mjs'
 import { isTranscribable, sessionIdOf, parseRequestMessages, parseReplyDetailed, transcribe } from './transcript.mjs'
 
@@ -429,10 +430,17 @@ export async function handleProxy(req, res, url, auth, store, deps) {
   const chatPath = /\/chat\/completions$/.test(path) || /\/messages$/.test(path)
   if (chatPath) {
     const wanted = String(req.headers['x-relay-upstream'] ?? '').trim()
-    let useWeb = wanted === 'dsweb'
+    const accountHeader = String(req.headers['x-relay-dsweb-account'] ?? '').trim()
+    // 指定账号优先；没指定就用默认账号
+    const webAccount = accountHeader
+      ? store.getDsWebAccount(auth.user.id, accountHeader) ?? store.getDefaultDsWebAccount(auth.user.id)
+      : store.getDefaultDsWebAccount(auth.user.id)
+    let useWeb = wanted === 'dsweb' || Boolean(accountHeader)
     // 连接了 DS 网页账号时，聊天默认走它（语音/文件等仍走正常上游）；
     // 想强制走 API 上游时带 x-relay-upstream: <上游 id> 即可。
-    if (!wanted && !req.headers['x-relay-dsh'] && store.getDsWebToken(auth.user.id)?.token_enc) useWeb = true
+    if (!wanted && !req.headers['x-relay-dsh'] && webAccount?.token_enc && readSetting(store, 'dswebDefaultChat') !== false) {
+      useWeb = true
+    }
     if (useWeb) {
       const chunks = []
       let size = 0
@@ -447,8 +455,12 @@ export async function handleProxy(req, res, url, auth, store, deps) {
       } catch {
         return fail(req, res, 400, 'invalid_json', '请求体不是合法 JSON')
       }
-      const row = store.getDsWebToken(auth.user.id)
-      const token = row ? SecretBox.open(row.token_enc, `dsweb:${auth.user.id}`) : ''
+      let token = ''
+      try {
+        token = webAccount?.token_enc ? SecretBox.open(webAccount.token_enc, `dsweb:${auth.user.id}`) : ''
+      } catch {
+        token = ''
+      }
       if (!token) return fail(req, res, 400, 'not_connected', '还没有连接 DeepSeek 网页账号')
       await handleDsWebChat({ req, res, store, userId: auth.user.id, token, path, body })
       return

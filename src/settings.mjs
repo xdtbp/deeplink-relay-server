@@ -63,6 +63,47 @@ export const SETTING_DEFS = [
     unit: '天',
     hint: '客户端增量同步用的变更记录；设备离线超过这个时间需要全量重同步',
   },
+  {
+    key: 'searchMaxScan',
+    label: '搜索最多扫描会话数',
+    type: 'number',
+    group: 'advanced',
+    fallback: () => config.search.maxScan,
+    min: 1000,
+    max: 200000,
+    unit: '条',
+    hint: '按更新时间倒序取最近的若干条；调大更完整，首次搜索也更慢（之后有缓存）',
+  },
+  {
+    key: 'dswebConcurrency',
+    label: '官方拉取并发',
+    type: 'number',
+    group: 'advanced',
+    fallback: () => config.dsweb.concurrency,
+    min: 1,
+    max: 8,
+    unit: '条',
+    hint: '同时向官方请求几条会话；出现 429 时调小',
+  },
+  {
+    key: 'dswebIntervalMs',
+    label: '官方拉取间隔',
+    type: 'number',
+    group: 'advanced',
+    fallback: () => config.dsweb.intervalMs,
+    min: 0,
+    max: 10000,
+    unit: 'ms',
+    hint: '每条会话之间的等待时间；官方限流时调大',
+  },
+  {
+    key: 'dswebDefaultChat',
+    label: '聊天默认走 DS 网页账号',
+    type: 'bool',
+    group: 'advanced',
+    fallback: () => true,
+    hint: '关闭后聊天走 API 上游；需要时可用请求头 x-relay-upstream: dsweb 指定',
+  },
 ]
 
 const DEF_BY_KEY = new Map(SETTING_DEFS.map((d) => [d.key, d]))
@@ -136,3 +177,9 @@ export const retentionPolicy = (store) => ({
   callsDays: readSetting(store, 'callsRetentionDays'),
   syncDays: readSetting(store, 'syncRetentionDays'),
 })
+
+/** 恢复全部运行参数为默认值（只删 SETTING_DEFS 里的键，其它设置不受影响） */
+export const resetSettings = (store) => {
+  store.deleteSettings(SETTING_DEFS.map((def) => def.key))
+  return describeSettings(store)
+}

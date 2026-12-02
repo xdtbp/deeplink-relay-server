@@ -1,4 +1,4 @@
-# 中继服务器 v2.9
+# 中继服务器 v2.12
 
 客户端与 DeepSeek 官方 API 之间的一层自建服务：**全接口转发 + 多端会话同步 + DSH 账号托管 + 自带 WebUI**。
 
@@ -61,8 +61,10 @@ RELAY_PORT=8443 node src/server.mjs
 | 多端同步 | 会话级 LWW；每会话 `rev`；`baseRev` 冲突返回 409 + 最新内容；**走中继的对话由服务端自动抄写**，无需客户端手动上传；增量游标 |
 | 会话解析 | 抄写时保留**思考过程、附件（图片/文件元数据+归档）、联网搜索块、AI 正文**；WebUI 按块渲染，思考默认折叠 |
 | 批量导出 | `GET /api/v1/sync/export`：一页 50 条完整 payload + 附件下载票据，游标按会话 id 续传；可选 NDJSON 流式。1474 会话约 30 次请求（原先约 1475 次），服务端解码约 0.4 秒 |
-| 官方聊天记录 | 「数据同步 → 官方聊天记录」左功能/右列表：一键浏览器登录，先翻完整远端列表并按标题+时间标记「本地没有 / 有更新」；支持拉取可同步/选中/全量，可设定时拉取（秒级、增量或全量）；「上游接口 → 登录 DS 账号」同一入口 |
-| DS 网页账号转发 | 登录 DS 网页账号后，聊天默认走 Web 协议（文字 + 图片附件，实验性），优先于 API 上游；语音/文件/工具仍走 API |
+| 官方聊天记录 | 「数据同步 → 官方聊天记录」左功能/右列表：先翻完整远端列表并按标题+时间标记「本地没有 / 有更新」；支持拉取可同步/选中/全量，**附件原件一起下载归档**；每个 DS 账号独立定时；可选「异步拉取（全局）」按自定义秒数排队首次拉取 |
+| DS 多账号 | 「上游接口 → 登录 DS 账号」可连多个网页账号：新增/备注/设默认/删除；「数据同步」里选择用哪个账号同步；聊天转发可用请求头 `x-relay-dsweb-account` 指定账号 |
+| DS 网页账号转发 | 登录 DS 网页账号后，聊天默认走 Web 协议（文字 + 图片/文档附件，实验性），优先于 API 上游；语音/文件解析/工具仍走 API |
+| 语音（实验） | `GET /api/v1/dsweb/voice/voices` 列官方音色；`POST /api/v1/dsweb/voice/asr` 接受 16k PCM/WAV 走 App 的 `/api/v0/asr/ws`；未用真实人声验证 |
 | 导出官方格式 | `GET /api/v1/export/deepseek.zip` 流式导出 `deepseek_data-*.zip`（format v3，含附件原件），可直接导入官方客户端 |
 | 记录导入 | 直接导入客户端导出的 `deepseek_data-*.zip`（上限 512MB）：流式上传 + 只索引 ZIP 中央目录按需解压；按 `current_message_id` 线性化分支、还原思考/附件/搜索、图片落归档；已有更新副本自动跳过；WebUI 两段式进度条。实测 225MB / 1471 会话 / 643 张图约 7 秒、峰值内存 89MB |
 | 运行设置 | WebUI「设置 → 更多设置」改中继名、回收站/调用记录/同步流水保留期、合并导入是否覆盖同名会话；保留策略即时生效无需重启；运行信息只读展示启动参数 |
@@ -145,6 +147,7 @@ RELAY_PORT=8443 node src/server.mjs
 | `RELAY_ADMIN_PASSWORD` | 空 | 首次启动的管理员密码；留空随机生成并打印 |
 | `RELAY_LOGIN_BROWSER` | 空 | 登录弹窗使用的浏览器路径，默认自动找 Chrome / Edge |
 | `RELAY_DSWEB_BASE` | `https://chat.deepseek.com` | 官方站点，测试时可指向本地 mock |
+| `RELAY_DSWEB_FILES_BASE` | `https://files.deepseek.com/api` | 附件原件服务；拉取时按 `signed_path` + `ty=p/r` 下载 |
 | `RELAY_DSWEB_CONCURRENCY` | `2` | 拉取并发 |
 | `RELAY_DSWEB_INTERVAL_MS` | `300` | 每条之间的间隔，避免官方限流 |
 | `RELAY_UPDATE_CHECK` | `1` | 是否检查新版本；`0` 完全关闭 |
@@ -445,7 +448,8 @@ npm run test:update      # 版本号比较 + 检查更新，自带本地清单�
 npm run test:search      # 搜索文本抽取 + 多关键词 + 接口端到端
 npm run test:export      # 批量导出分页 + 附件票据 + NDJSON
 npm run test:export-deepseek  # 官方格式导出 + ZIP 写入器 + 回灌
-npm run test:dsweb       # 官方账号拉取（本地 mock）+ 合并策略
+npm run test:dsweb       # 官方账号：多账号 / 差异 / 合并 / 附件 / 定时 / 异步队列（本地 mock）
+npm run test:voice       # 语音实验接口（本地 mock WebSocket）
 ```
 
 代理/SSE 测试需要先启动假上游与两个实例：

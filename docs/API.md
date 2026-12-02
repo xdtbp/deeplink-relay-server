@@ -612,27 +612,43 @@ chat_sessions/{id}_files/...   附件原件
 - 实现：创建临时 Web 会话 → PoW（DeepSeekHashV1 WASM）→ SSE → 翻译回 OpenAI/Anthropic 协议，结束后删除临时会话
 - 属于逆向通道，官方改动可能让它失效；有 API Key 时应优先走 API 上游
 
-### `POST /api/v1/dsweb/token`（连接官方账号）
+### DeepSeek 网页账号（多账号）
 
-用浏览器 `localStorage.userToken` 的 `value` 连接 DeepSeek 网页版。请求：
+一个中继账号可以连多个 DS 网页账号：账号统一在「上游接口 → 登录 DS 账号」里管理，
+「数据同步 → 官方聊天记录」只负责选择账号并同步。每个账号有独立的定时拉取配置。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/v1/dsweb/accounts` | 账号列表（不含令牌）+ 异步队列 |
+| `POST` | `/api/v1/dsweb/accounts` | 新增账号，body：`{ token, label?, account?, isDefault? }` |
+| `PUT` | `/api/v1/dsweb/accounts/:id` | 改备注 / 设为默认 |
+| `DELETE` | `/api/v1/dsweb/accounts/:id` | 删除账号（已同步数据不受影响） |
+| `GET` / `PUT` | `/api/v1/dsweb/accounts/:id/schedule` | 该账号的定时拉取 |
+
+新增账号前会先请求一次官方会话列表做校验，失败返回 400。同一个 `userToken` 重复添加时
+更新已有账号，不会出现两条重复记录。
 
 ```json
-{ "token": "粘贴 userToken（整段 JSON 也可以）" }
+{
+  "accounts": [
+    { "id": "dsa_1a2b3c4d5e6f7788", "label": "工作号", "account": "demo@example.com",
+      "isDefault": true, "lastSyncAt": 1795840000000,
+      "schedule": { "enabled": true, "intervalSec": 300, "mode": "incremental", "lastRun": 1795839000000 },
+      "activeJob": "" }
+  ],
+  "queue": [{ "id": "q1", "account": "dsa_…", "scope": "syncable", "position": 1 }],
+  "async": { "enabled": false, "intervalSec": 5 }
+}
 ```
 
-连接前会先请求一次官方会话列表做校验；成功返回 `{ ok:true, firstPage, hasMore }`，令牌用 AES-GCM 加密落库，任何响应都不回显。失败返回 400（`invalid_token` / `timeout` / `network`）。
+`GET /api/v1/dsweb/status[?account=<id>]` 返回当前账号的 `connected/account/lastSyncAt/activeJob/schedule`，
+外加 `accounts`、`queue`、`async`。不传 `account` 用默认账号。
 
-### `GET /api/v1/dsweb/status`
-
-```json
-{ "connected": true, "account": "", "lastSyncAt": 1795840000000, "activeJob": "" }
-```
-
-### `GET /api/v1/dsweb/sessions?cursor=`
+### `GET /api/v1/dsweb/sessions?cursor=&account=`
 
 代理官方会话列表（只读），`sessions[]` 字段：`id/title/pinned/createdAt/updatedAt/cursor`，`hasMore` 表示还有下一页；把 `cursor` 原样带回即可翻页。
 
-### `GET /api/v1/dsweb/library`（完整列表 + 差异标记）
+### `GET /api/v1/dsweb/library?account=&refresh=1`（完整列表 + 差异标记）
 
 先翻完官方全部分页，再和本地会话比对。同一账号 60 秒内复用缓存，`?refresh=1` 强制刷新。
 
@@ -655,7 +671,9 @@ chat_sessions/{id}_files/...   附件原件
 - `reason=same`：本地已是最新。
 - `syncable` 等价于 `reason !== 'same'`，前端据此打「本地没有」「有更新」标记。
 
-### `GET /api/v1/dsweb/schedule` / `PUT /api/v1/dsweb/schedule`（定时拉取）
+### `GET /api/v1/dsweb/schedule` / `PUT /api/v1/dsweb/schedule`（兼容旧版）
+
+作用于默认账号（可带 `?account=`）。新代码建议直接用 `/accounts/:id/schedule`。字段：
 
 ```json
 { "enabled": true, "intervalSec": 300, "mode": "incremental" }
@@ -665,10 +683,20 @@ chat_sessions/{id}_files/...   附件原件
 - `mode=incremental`：只拉 `library` 里标记为可同步的会话；`mode=full`：每次全量拉取。
 - `intervalSec` 最小 30、最大 86400；`lastRun` 返回上次自动触发时间。
 
+### `GET /api/v1/dsweb/async` / `PUT /api/v1/dsweb/async`（异步拉取，全局）
+
+```json
+{ "enabled": true, "intervalSec": 5 }
+```
+
+- 只影响账号的**第一次拉取**（`lastSyncAt = 0`）：按 `intervalSec` 秒逐条排队，并发固定为 1。
+- 已有任务在跑时，新的拉取请求返回 `202 { queued: true, position }` 进入队列，而不是 409。
+- 之后的增量同步仍按 `dswebIntervalMs` 正常节奏执行，不受此项影响。
+
 ### `POST /api/v1/dsweb/pull`（拉取）
 
 ```json
-{ "syncable": true, "mode": "merge" }
+{ "account": "dsa_…", "syncable": true, "mode": "merge" }
 ```
 
 也支持全量或指定会话：
@@ -676,21 +704,57 @@ chat_sessions/{id}_files/...   附件原件
 ```json
 { "all": true, "mode": "merge" }
 { "ids": ["<官方会话 id>"], "mode": "new" }
+{ "all": true, "withFiles": false }
 ```
 
+- `account` 省略时用默认账号。
 - `syncable=true`：服务端先刷新完整列表，只拉「本地没有 / 有更新」的会话；标题匹配的会合并到本地同标题会话，不重复建。
 - `mode=merge`（默认）：本地已有同 id 会话时，按 `createdAt` 从旧到新合并消息，同角色同时刻同文本视为同一条（本地优先，保留已归档附件 id）。
 - `mode=new`：本地已有的会话直接跳过。
-- 同一用户同时只能有一个任务，返回 `202 { job }`；进度用下面的接口轮询。
+- `withFiles=false`：只拉文字，不下载附件。
+- 同一用户同时只能有一个任务，返回 `202 { job }`；异步模式返回 `{ queued, position }`。
+
+**附件原件**：`history_messages` 只给元数据，拉取时服务端会按 `signed_path` 去官方文件服务
+（`https://files.deepseek.com/api`，图片用 `ty=p`、其它文件用 `ty=r`）下载并写入本地归档，
+消息里的 `files[].id` 换成 `file_…` 本地 id，`archived: true`，`remoteId` 保留官方 id。
+已下载过的官方 id 记录在 `app_files.remote_id`，重复拉取直接复用、不会重复下载。
+所以从官方账号拉下来的会话也能被 `/api/v1/sync/export`、`/api/v1/export/deepseek.zip` 正常导出附件。
 
 ### `GET /api/v1/dsweb/pull/:jobId`
 
 ```json
-{ "status": "running", "phase": "pulling", "total": 1474, "done": 320,
-  "imported": 280, "merged": 30, "skipped": 8, "failed": 2, "errors": ["…"] }
+{ "status": "running", "phase": "pulling", "account": "dsa_…", "total": 1474, "done": 320,
+  "imported": 280, "merged": 30, "skipped": 8, "failed": 2,
+  "files": 120, "fileFailed": 0, "errors": ["…"], "fileErrors": [] }
 ```
 
-`status` 为 `running` / `done` / `error`；任务结果保留 30 分钟。
+`status` 为 `running` / `done` / `cancelled` / `error`。`POST /api/v1/dsweb/pull/:jobId/cancel` 请求取消
+（当前这条处理完就停）。任务结果保留 30 分钟。
+
+### 语音（实验性）
+
+App 有、网页版没有的两个通道，这里只做了**服务端接入**，没有 WebUI 录音界面：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/v1/dsweb/voice/voices?account=` | 官方语音列表（`voice_id` / 名称 / 语言 / 性别），已验证可用 |
+| `POST` | `/api/v1/dsweb/voice/asr?account=` | 上传 16k 单声道 16 位 PCM 或 WAV，返回 `{ text, partial, raw }` |
+
+`POST` 请求体是裸音频（`application/octet-stream` / `audio/wav`），最大 10MB；不支持其它采样率/声道（不做重采样）。
+
+```json
+{ "text": "你好，这是一段测试语音", "partial": "你好", "experimental": true, "raw": ["…"] }
+```
+
+实现与边界：
+
+- 官方地址 `WS /api/v0/asr/ws`，用网页 `userToken` 做 `Authorization` 可以完成 101 握手；
+  服务端先下发 `{type:"start",audio_id}`，之后按「config JSON + 16k PCM 小帧」发送，收集 `partial` / `final`。
+- 音频编码没有公开文档，当前实现用静音/测试音只能确认链路不报错，**尚未用真实人声验证识别结果**；
+  失败时 `raw` 会带上服务端原始消息，便于继续定位。
+- 顺带确认：`GET /api/v0/chat/tts/voices` 可用；`WS /api/v0/chat/tts/` 需要 `chat_session_id`
+  和 `message_id`，属于「朗读某条回答」，不是通用 TTS，因此没有开放接口。
+- 不要拿真实账号反复试协议：官方可能把该 `userToken` 判为无效（需要重新登录网页版）。
 
 ### `POST /api/v1/dsweb/login/start`（登录弹窗）
 
@@ -1401,6 +1465,8 @@ await relayFetch(server, '/api/v1/sync/ack', {
 ---
 
 ## 13. 版本与变更
+
+- `v2.12.0`：**官方聊天记录多账号化 + 附件原件下载**。DS 网页账号改由「上游接口 → 登录 DS 账号」统一管理（可多个、可设默认、可删除），「数据同步」只负责选账号；每个账号独立定时拉取。拉取时按 `signed_path` 从 `files.deepseek.com/api` 下载图片（`ty=p`）与文件（`ty=r`）写入本地归档，`app_files.remote_id` 去重，重复拉取不再重复下载——官方拉取的会话因此也能被批量导出 / 官方格式导出带上附件。新增 `GET/POST /api/v1/dsweb/accounts`、`PUT/DELETE /api/v1/dsweb/accounts/:id`、`/accounts/:id/schedule`、`/api/v1/dsweb/async`（异步拉取，只影响第一次拉取）、`/pull/:jobId/cancel`。聊天记录里的图片附件改为只显示缩略图，其它文件显示截断文件名 + 下载按钮。设置页新增「高级」分组（搜索扫描上限、官方拉取并发/间隔、聊天默认走网页账号）与「恢复默认」。DB v11 新增 `ds_web_accounts` / `ds_web_prefs`，`app_files.remote_id`。
 
 - `v2.11.2`：Web 转发补充文档附件——OpenAI `file` / Anthropic `document` 的 base64 内容会随图片一起上传到 Web 文件接口。
 

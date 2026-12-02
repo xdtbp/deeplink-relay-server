@@ -103,21 +103,29 @@
 | `DELETE` | `/api/v1/dsh/accounts/:id` | 删除账号 |
 | `POST` | `/api/v1/dsh/accounts/:id/refresh` | 刷新访问令牌 |
 
-## 7.5 DeepSeek 官方账号（只读拉取）— 10 个
+## 7.5 DeepSeek 官方账号（多账号）— 17 个
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| `POST` | `/api/v1/dsweb/token` | 用浏览器 `userToken` 连接官方账号（加密落库） |
-| `DELETE` | `/api/v1/dsweb/token` | 断开账号 |
-| `GET` | `/api/v1/dsweb/status` | 连接状态、上次拉取时间 |
+| `GET` | `/api/v1/dsweb/accounts` | 账号列表 + 异步队列 |
+| `POST` | `/api/v1/dsweb/accounts` | 新增账号（`token` / `label` / `isDefault`） |
+| `PUT` | `/api/v1/dsweb/accounts/:id` | 改备注 / 设为默认 |
+| `DELETE` | `/api/v1/dsweb/accounts/:id` | 删除账号 |
+| `GET` / `PUT` | `/api/v1/dsweb/accounts/:id/schedule` | 该账号的定时拉取 |
+| `GET` / `PUT` | `/api/v1/dsweb/async` | 异步拉取（全局，只影响第一次拉取） |
+| `GET` | `/api/v1/dsweb/status` | 当前账号状态、定时、队列 |
 | `GET` | `/api/v1/dsweb/sessions` | 代理官方会话列表（`cursor` 翻页） |
 | `GET` | `/api/v1/dsweb/library` | 完整列表 + 本地差异标记（本地没有 / 有更新） |
-| `GET` / `PUT` | `/api/v1/dsweb/schedule` | 定时拉取开关、间隔（秒）、增量/全量 |
+| `POST` | `/api/v1/dsweb/pull` | 拉取全部/选中/可同步，附件一起下载归档 |
+| `GET` | `/api/v1/dsweb/pull/:jobId` | 拉取进度与结果 |
+| `POST` | `/api/v1/dsweb/pull/:jobId/cancel` | 取消任务 |
+| `GET` | `/api/v1/dsweb/voice/voices` | 官方语音列表（实验性） |
+| `POST` | `/api/v1/dsweb/voice/asr` | PCM/WAV 语音识别（实验性） |
 | `POST` | `/api/v1/dsweb/login/start` | 打开本机浏览器登录窗口，自动回调读取令牌 |
 | `GET` | `/api/v1/dsweb/login/:id` | 轮询登录状态 |
 | `POST` | `/api/v1/dsweb/login/:id/cancel` | 取消登录并关闭窗口 |
-| `POST` | `/api/v1/dsweb/pull` | 拉取全部/选中会话（`mode=merge/new`） |
-| `GET` | `/api/v1/dsweb/pull/:jobId` | 拉取进度与结果 |
+
+（`/api/v1/dsweb/token`、`/api/v1/dsweb/schedule` 保留为兼容入口，作用于默认账号。）
 
 ## 8. 文件归档 — 5 个
 

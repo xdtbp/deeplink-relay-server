@@ -1,6 +1,6 @@
 {
   "name": "dafeiyu-relay",
-  "version": "2.11.2",
+  "version": "2.12.0",
   "private": true,
   "type": "module",
   "description": "中继服务器 v2：全接口转发 + 多端会话同步 + DSH 账号托管 + WebUI",
@@ -31,7 +31,8 @@
     "test:export-deepseek": "node test/export-deepseek-test.mjs",
     "test:dsweb": "node test/dsweb-test.mjs",
     "test:dsweb-login": "node test/dsweb-login-test.mjs",
-    "test:dsweb-proxy": "node test/dsweb-proxy-test.mjs"
+    "test:dsweb-proxy": "node test/dsweb-proxy-test.mjs",
+    "test:voice": "node test/dsweb-voice-test.mjs"
   },
   "dependencies": {
     "argon2": "^0.41.1"
