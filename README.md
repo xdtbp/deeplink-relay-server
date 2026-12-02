@@ -1,6 +1,10 @@
 # deeplink-relay-server
 
-私人 DeepSeek 生态的中继层：多个客户端（手机端 & Web）— 中继服务器 — 官方 API。
+## 简介
+
+deeplink-relay-server 是 deeplink 生态的私有中继：向上把 DeepSeek 官方 API 与网页版包装成统一接口，向下为手机端与 Web 端提供多设备会话同步、附件归档、官方记录导入导出，以及统一的账号与上游管理。单进程、零第三方依赖，数据全部留在自己的机器上。
+
+架构：多个客户端（手机端 & Web）— 中继服务器 — 官方 API。
 
 ```mermaid
 flowchart LR
