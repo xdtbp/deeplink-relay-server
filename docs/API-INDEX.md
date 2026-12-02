@@ -23,6 +23,7 @@
 | `GET` | `/healthz` | 存活探测，返回版本与 uptime |
 | `GET` | `/readyz` | 就绪探测（数据库/存储可用） |
 | `GET` | `/api/v1/relay/info` | 客户端能力探测：版本、开关、限额、能力矩阵 |
+| `GET` | `/api/v1/system/update` | 检查新版本（只读发布元数据；`?force=1` 仅管理员） |
 | `POST` | `/api/v1/auth/login` | 账号密码登录，签发设备令牌（默认 90 天） |
 | `POST` | `/web/login` | WebUI 登录，签发 30 天 HttpOnly 会话 Cookie |
 | `GET` | `/oauth/callback`、`/api/v1/dsh/callback` | DSH OAuth 授权回调（登录流程使用） |
@@ -62,7 +63,7 @@
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| `GET` | `/api/v1/search` | 服务端搜标题+正文（`q`/`scope`），返回**全部**命中与上下文片段 |
+| `GET` | `/api/v1/search` | 服务端搜标题+正文（`q`/`scope`），多词 AND，正文含思考/联网来源/附件名，返回**全部**命中与片段 |
 
 ---
 

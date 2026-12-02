@@ -24,6 +24,14 @@ export const SETTING_DEFS = [
     hint: '客户端连接测试时显示的名称，也出现在 WebUI 左上角副标题',
   },
   {
+    key: 'importOverwrite',
+    label: '导入时覆盖同名会话',
+    type: 'bool',
+    group: 'import',
+    fallback: () => true,
+    hint: '仅在「合并导入」时生效；关闭后，服务端已有更新副本的同名会话会被跳过',
+  },
+  {
     key: 'trashRetentionDays',
     label: '回收站保留期',
     type: 'select',

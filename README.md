@@ -3,10 +3,12 @@
 客户端与 DeepSeek 官方 API 之间的一层自建服务：**全接口转发 + 多端会话同步 + DSH 账号托管 + 自带 WebUI**。
 
 - Node 22 单进程，核心**零第三方依赖**（只用标准库 + `node:sqlite`）；Argon2id 口令哈希为唯一的原生可选依赖
-- 支持Linux / Windows / macOS 
+- Linux / Windows / macOS 同一份代码
 - HTTP 与 HTTPS 都支持；推荐 Nginx / Caddy 终止 TLS
 - 一个账号可在多台设备登录，聊天记录按增量游标同步
 - 服务端集中配置多套上游 API 与多个 DSH 账号，客户端不再各自保存 Key / 令牌
+
+> 这是 `D:/DL/serve.zip`（v1）的升级版。接口与数据库都向后兼容，可直接替换。
 
 ---
 
@@ -22,24 +24,25 @@ RELAY_PORT=8443 node src/server.mjs
 
 或直接用启动脚本：
 
-| 平台                  | 命令                                            |
-| ------------------- | --------------------------------------------- |
-| Windows             | `start-windows.bat`                           |
-| Linux               | `chmod +x start-linux.sh && ./start-linux.sh` |
-| macOS               | `chmod +x start-mac.sh && ./start-mac.sh`     |
-| Windows HTTPS       | `npm run cert` 后 `start-https.bat`            |
-| Linux / macOS HTTPS | `npm run cert` 后 `./start-https.sh`           |
+| 平台 | 命令 |
+| --- | --- |
+| Windows | `start-windows.bat` |
+| Windows 无窗口 | 双击 `启动-无窗口.vbs`；停止用 `关闭中继.vbs`（日志在 `data/logs/`，PID 在 `data/relay.pid`） |
+| Linux | `chmod +x start-linux.sh && ./start-linux.sh` |
+| macOS | `chmod +x start-mac.sh && ./start-mac.sh` |
+| Windows HTTPS | `npm run cert` 后 `start-https.bat` |
+| Linux / macOS HTTPS | `npm run cert` 后 `./start-https.sh` |
 
 首次启动会自动建库并打印管理员账号，**密码只打印这一次**：
 
 ```
-中继服务器已启用 2.7.0
+中继服务器已启用 2.7.1
 监听：0.0.0.0:8443
 访问：
   http://127.0.0.1:8443
 数据：/path/to/relay-server/data/relay.db
 上游：https://api.deepseek.com（默认透传客户端 Key）
-检查更新：已是最新版本 v2.7.0
+检查更新：已是最新版本 v2.7.1
 
 首次启动，已创建管理员：
   用户名：admin
@@ -52,31 +55,44 @@ RELAY_PORT=8443 node src/server.mjs
 
 ## 2. 功能
 
-| 能力        | 说明                                                                                                                                                                                  |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 全接口转发     | `/api/v1/proxy/*` 透传 `/anthropic/`、`/chat/`、`/user/`、`/models`、`/v1/`、`/beta/`；支持 SSE、multipart、二进制；**也接受直接请求 `/v1/*`、`/anthropic/*`**（自动补前缀，客户端把中继当地址根也能用）                         |
-| 多端同步      | 会话级 LWW；每会话 `rev`；`baseRev` 冲突返回 409 + 最新内容；**走中继的对话由服务端自动抄写**，无需客户端手动上传；增量游标                                                                                                       |
-| 会话解析      | 抄写时保留**思考过程、附件（图片/文件元数据+归档）、联网搜索块、AI 正文**；WebUI 按块渲染，思考默认折叠                                                                                                                         |
-| 记录导入      | 直接导入客户端导出的 `deepseek_data-*.zip`（上限 512MB）：流式上传 + 只索引 ZIP 中央目录按需解压；按 `current_message_id` 线性化分支、还原思考/附件/搜索、图片落归档；已有更新副本自动跳过；WebUI 两段式进度条。实测 225MB / 1471 会话 / 643 张图约 7 秒、峰值内存 89MB |
-| 运行设置      | WebUI「设置 → 更多设置」改中继名、回收站/调用记录/同步流水保留期、导入是否含图片；保留策略即时生效无需重启；运行信息只读展示启动参数                                                                                                             |
-| 回收站       | 删除改为软删除，保留期 1/7/14/30 天；WebUI 可恢复或彻底删除；跨设备删除即时生效；设置页可一键清空全部历史（二次确认 + 清理孤儿附件）                                                                                                        |
-| CORS      | 预检白名单覆盖全部自定义头（含 `x-relay-session-id` / `x-relay-stream-id` / `last-event-id` / `x-file-name` / `x-file-mime`）；WebView 可用 query `?session_id=` 免预检                                   |
-| 配置 API    | 多套上游（名称 / Base URL / Key / 默认），WebUI 增删改测；Key 加密落库                                                                                                                                  |
-| 配置 DSH 账号 | 浏览器 PKCE 授权 / 导入令牌；服务端加密保存；客户端可用 `x-relay-dsh` 指定，没配 Key 时自动用默认账号                                                                                                                   |
-| WebUI     | 顶栏 + 可折叠侧边栏（`<`/`>`，纯符号不溢出）；六页：仪表盘 / 会话管理（三栏，含导入）/ 设备管理 / 数据同步 / 设置 / 个人资料                                                                                                          |
-| 自带诊断      | `GET /api/v1/relay/diagnose`：一次性给出凭据、能力开关、失败率与推荐端点，用于排查「客户端用不了接口」                                                                                                                   |
-| 用量分析      | `calls` 表记录 service/model/tokens/计费单位；按 1h/24h/3d/7d/14d/30d 分桶聚合，无调用的服务自动不显示                                                                                                       |
-| 备份与运维     | 立即备份、下载、完整性校验、删除；自动备份与保留份数；离线恢复脚本                                                                                                                                                   |
-| HTTPS     | 自带 TLS、HTTP 301 跳转、自签证书生成脚本；也支持 Caddy/Nginx 终止                                                                                                                                      |
-| 安全        | Argon2id（可选，自动兼容旧 scrypt）、令牌哈希、AES-GCM、CORS 白名单、CSRF、SSRF、限速、审计、CSP                                                                                                                 |
-| 上游韧性      | 熔断器（closed/open/half-open）+ 指数退避重试；4xx 不熔断，首帧后不重试                                                                                                                                   |
-| SSE 断点续推  | 帧缓冲 + 生产者/消费者分离；断线重连按 `Last-Event-ID` 接回，不重发、不重复计费                                                                                                                                  |
-| 文件原件归档    | 内容寻址 + 原子落盘 + 去重；HMAC 短期票据供 `<img>`/下载跨域访问                                                                                                                                          |
-| 存储        | WAL、批量事务、payload gzip、流水清理、`VACUUM INTO` 备份                                                                                                                                         |
-| 检查更新      | 启动时与每 6 小时检查 GitHub Releases，控制台提示新版本；WebUI「设置 → 版本更新」可手动检查、查看发布说明与发布页。只读元数据，不下载、不替换文件                                                                                                    |
-| 多端        | Linux / Windows / macOS；Docker / systemd 示例                                                                                                                                         |
+| 能力 | 说明 |
+| --- | --- |
+| 全接口转发 | `/api/v1/proxy/*` 透传 `/anthropic/`、`/chat/`、`/user/`、`/models`、`/v1/`、`/beta/`；支持 SSE、multipart、二进制；**也接受直接请求 `/v1/*`、`/anthropic/*`**（自动补前缀，客户端把中继当地址根也能用） |
+| 多端同步 | 会话级 LWW；每会话 `rev`；`baseRev` 冲突返回 409 + 最新内容；**走中继的对话由服务端自动抄写**，无需客户端手动上传；增量游标 |
+| 会话解析 | 抄写时保留**思考过程、附件（图片/文件元数据+归档）、联网搜索块、AI 正文**；WebUI 按块渲染，思考默认折叠 |
+| 记录导入 | 直接导入客户端导出的 `deepseek_data-*.zip`（上限 512MB）：流式上传 + 只索引 ZIP 中央目录按需解压；按 `current_message_id` 线性化分支、还原思考/附件/搜索、图片落归档；已有更新副本自动跳过；WebUI 两段式进度条。实测 225MB / 1471 会话 / 643 张图约 7 秒、峰值内存 89MB |
+| 运行设置 | WebUI「设置 → 更多设置」改中继名、回收站/调用记录/同步流水保留期、合并导入是否覆盖同名会话；保留策略即时生效无需重启；运行信息只读展示启动参数 |
+| 回收站 | 删除改为软删除，保留期 1/7/14/30 天；WebUI 可恢复或彻底删除；跨设备删除即时生效；设置页可一键清空全部历史（二次确认 + 清理孤儿附件） |
+| CORS | 预检白名单覆盖全部自定义头（含 `x-relay-session-id` / `x-relay-stream-id` / `last-event-id` / `x-file-name` / `x-file-mime`）；WebView 可用 query `?session_id=` 免预检 |
+| 配置 API | 多套上游（名称 / Base URL / Key / 默认），WebUI 增删改测；Key 加密落库；支持主动查询余额并缓存，配合余额阈值自动跳过 |
+| 配置 DSH 账号 | 浏览器 PKCE 授权 / 导入令牌；服务端加密保存；资料/余额可刷新；客户端可用 `x-relay-dsh` 指定，没配 Key 时自动用默认账号 |
+| WebUI | 顶栏 + 可折叠侧边栏（`<`/`>`，纯符号不溢出）；七页：仪表盘 / 会话管理（三栏，含导入）/ 设备管理 / 数据同步 / 上游接口（统一优先级、余额/阈值状态图标）/ 设置 / 个人资料 |
+| 自带诊断 | `GET /api/v1/relay/diagnose`：一次性给出凭据、能力开关、失败率与推荐端点，用于排查「客户端用不了接口」 |
+| 检查更新 | 启动时与每 6 小时检查 GitHub Releases，控制台提示新版本；WebUI「设置 → 版本更新」可手动检查、查看发布说明与发布页。只读元数据，不下载、不替换文件 |
+| 用量分析 | `calls` 表记录 service/model/tokens/计费单位；按 1h/24h/3d/7d/14d/30d 分桶聚合，无调用的服务自动不显示 |
+| 备份与运维 | 立即备份、下载、完整性校验、删除；自动备份与保留份数；离线恢复脚本 |
+| HTTPS | 自带 TLS、HTTP 301 跳转、自签证书生成脚本；也支持 Caddy/Nginx 终止 |
+| 安全 | Argon2id（可选，自动兼容旧 scrypt）、令牌哈希、AES-GCM、CORS 白名单、CSRF、SSRF、限速、审计、CSP |
+| 上游韧性 | 熔断器（closed/open/half-open）+ 指数退避重试；4xx 不熔断，首帧后不重试 |
+| SSE 断点续推 | 帧缓冲 + 生产者/消费者分离；断线重连按 `Last-Event-ID` 接回，不重发、不重复计费 |
+| 文件原件归档 | 内容寻址 + 原子落盘 + 去重；HMAC 短期票据供 `<img>`/下载跨域访问 |
+| 存储 | WAL、批量事务、payload gzip、流水清理、`VACUUM INTO` 备份 |
+| 多端 | Linux / Windows / macOS；Docker / systemd 示例 |
 
 接口规范见 **[docs/API.md](docs/API.md)**；架构、威胁模型与性能见 **[docs/DESIGN.md](docs/DESIGN.md)**；客户端对接改动清单见 **[docs/CLIENT-CHANGES.md](docs/CLIENT-CHANGES.md)**。
+
+### 从 auth-demo 移植的增强
+
+这四项来自同类项目 `auth-demo`，均已适配零依赖 ESM 实现，旧客户端不传新请求头时行为完全不变：
+
+| 能力 | 启用方式 | 客户端改动 |
+| --- | --- | --- |
+| 熔断 + 重试 | 默认开启；`RELAY_BREAKER_THRESHOLD` 等可调 | 无需改动 |
+| SSE 断点续推 | 请求带 `x-relay-stream-id` + 重连带 `Last-Event-ID` | 可选增强，见下文 |
+| 文件原件归档 | 默认开启；`RELAY_FILES_ENABLED=0` 关闭 | 新增 `/api/v1/files/*`，不动现有上传链路 |
+| Argon2id | `npm install` 后自动启用；旧口令登录时静默升级 | 无需改动 |
+
+**SSE 断点续推怎么用**：对话请求带一个 8–64 位随机的 `x-relay-stream-id`（如 `crypto.randomUUID()` 去横线），响应用 `id:` 帧给出递增游标。断线后用同一 stream id 加 `Last-Event-ID: <最后一个 id>` 重新 POST，服务端不再打上游，直接从缓冲接回剩余帧，最后收到 `relay_end`。缓冲为进程内内存，默认保留 30 分钟；服务重启会丢失进行中的流。
 
 ---
 
@@ -84,52 +100,54 @@ RELAY_PORT=8443 node src/server.mjs
 
 全部走环境变量，不写配置文件。
 
-| 变量                                 | 默认                         | 说明                                                                                                  |
-| ---------------------------------- | -------------------------- | --------------------------------------------------------------------------------------------------- |
-| `RELAY_PORT`                       | `8443`                     | 监听端口                                                                                                |
-| `RELAY_HOST`                       | `0.0.0.0`                  | 监听地址；只给本机反代时用 `127.0.0.1`                                                                           |
-| `RELAY_DATA_DIR`                   | `./data`                   | 数据目录                                                                                                |
-| `RELAY_DATA`                       | `<data>/relay.db`          | SQLite 文件路径                                                                                         |
-| `RELAY_NAME`                       | `中继服务器`                    | 默认显示名（WebUI 可改）                                                                                     |
-| `RELAY_TLS_CERT` / `RELAY_TLS_KEY` | 空                          | 同时给才启用 HTTPS                                                                                        |
-| `RELAY_HTTPS_REDIRECT_PORT`        | `0`                        | 启用 TLS 后，另开 HTTP 端口 301 到 HTTPS（如 `80`）                                                             |
-| `RELAY_PUBLIC_ORIGIN`              | 空                          | 对外地址，用于 OAuth 回跳；如 `https://relay.example.com`                                                      |
-| `RELAY_DSH_REDIRECT_URI`           | 空                          | 单独指定 DSH 回调；优先于 `RELAY_PUBLIC_ORIGIN`                                                               |
-| `RELAY_UPSTREAM`                   | `https://api.deepseek.com` | 默认上游（数据库没有配置时兜底）                                                                                    |
-| `RELAY_UPSTREAM_KEY`               | 空                          | 全局 API Key；设置后客户端不必再填                                                                               |
-| `RELAY_AUTO_DSH_DEFAULT`           | `1`                        | 没有任何 Key 时，自动使用默认 DSH 账号（仅 DeepSeek 上游）                                                             |
-| `RELAY_ALLOW_PRIVATE_UPSTREAM`     | `0`                        | 允许上游指向内网（默认拒绝，防 SSRF）                                                                               |
-| `RELAY_ALLOWED_ORIGINS`            | 空                          | 逗号分隔的跨域白名单；`*` 表示任意（不带 Cookie）                                                                      |
-| `RELAY_ALLOW_WEBVIEW_ORIGIN`       | `1`                        | 放行 Android WebView 固定来源 `appassets.androidplatform.net`                                             |
-| `RELAY_ALLOW_NULL_ORIGIN`          | `1`                        | 允许 WebView 的 `Origin: null`                                                                         |
-| `RELAY_ALLOW_LAN_ORIGINS`          | `1`                        | 允许回环/局域网来源直连                                                                                        |
-| `RELAY_TRUST_PROXY`                | `0`                        | 在 Nginx/Caddy 后面才开，用于读 `X-Forwarded-For`                                                            |
-| `RELAY_HTTPS_BRIDGE_PORT`          | `0`                        | 内置 HTTPS 桥端口。公网走隧道/反代但本地是 HTTP 时，把隧道出口指向此端口，自动补 `X-Forwarded-Proto: https`，详见 `docs/HTTPS-SETUP.md` |
-| `RELAY_PROXY_PREFIXES`             | 见上                         | 代理路径前缀，逗号分隔                                                                                         |
-| `RELAY_BACKUP_DIR`                 | `<data>/backups`           | 备份目录                                                                                                |
-| `RELAY_BACKUP_INTERVAL_HOURS`      | `24`                       | 自动备份间隔；`0` 关闭                                                                                       |
-| `RELAY_BACKUP_KEEP`                | `14`                       | 最多保留份数，超出删最旧的                                                                                       |
-| `RELAY_MAX_AUTH_BODY`              | 64KB                       | 登录/设置请求体上限                                                                                          |
-| `RELAY_MAX_JSON_BODY`              | 4MB                        | 普通 JSON 上限                                                                                          |
-| `RELAY_MAX_SYNC_BODY`              | 32MB                       | 同步批请求上限                                                                                             |
-| `RELAY_MAX_PROXY_BODY`             | 256MB                      | 代理上传上限（流式计数）                                                                                        |
-| `RELAY_MAX_PAYLOAD`                | 24MB                       | 单会话 payload 上限                                                                                      |
-| `RELAY_BATCH_LIMIT`                | `200`                      | 单批同步条数                                                                                              |
-| `RELAY_CHANGES_PAGE`               | `500`                      | changes 单页条数                                                                                        |
-| `RELAY_LOGIN_PER_IP`               | `10`                       | 10 分钟内每 IP 登录失败上限                                                                                   |
-| `RELAY_API_PER_MINUTE`             | `600`                      | 每用户普通 API 每分钟上限                                                                                     |
-| `RELAY_PROXY_PER_MINUTE`           | `120`                      | 每用户代理每分钟上限                                                                                          |
-| `RELAY_SYNC_RETENTION_DAYS`        | `180`                      | 变更流水保留天数                                                                                            |
-| `RELAY_COMPRESS_ABOVE`             | `4096`                     | 超过该字节数才 gzip，0 关闭                                                                                   |
-| `RELAY_SECRET`                     | 空                          | 加密 DSH/上游 Key 的主密钥；留空自动生成 `data/secret.key`                                                         |
-| `RELAY_ADMIN_PASSWORD`             | 空                          | 首次启动的管理员密码；留空随机生成并打印                                                                                |
-| `RELAY_UPDATE_CHECK`               | `1`                        | 是否检查新版本；`0` 完全关闭                                                                                   |
-| `RELAY_UPDATE_REPO`                | `xdtbp/DaFeiYu-relay-server` | GitHub 仓库（`owner/repo`）                                                                              |
-| `RELAY_UPDATE_TOKEN`               | 空                          | 仓库私有时的只读令牌（Releases: Read）；公开后无需配置                                                                 |
-| `RELAY_UPDATE_URL`                 | 空                          | 自定义 JSON 清单，内网 / 镜像部署时优先于 GitHub                                                                     |
-| `RELAY_UPDATE_TTL_MS`              | `21600000`                 | 检查结果缓存时长（6 小时）                                                                                       |
-| `RELAY_UPDATE_TIMEOUT_MS`          | `8000`                     | 单次检查超时                                                                                              |
-| `RELAY_LOG_LEVEL`                  | `info`                     | `error` / `warn` / `info` / `debug`                                                                 |
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `RELAY_PORT` | `8443` | 监听端口 |
+| `RELAY_HOST` | `0.0.0.0` | 监听地址；只给本机反代时用 `127.0.0.1` |
+| `RELAY_DATA_DIR` | `./data` | 数据目录 |
+| `RELAY_DATA` | `<data>/relay.db` | SQLite 文件路径 |
+| `RELAY_NAME` | `中继服务器` | 默认显示名（WebUI 可改） |
+| `RELAY_TLS_CERT` / `RELAY_TLS_KEY` | 空 | 同时给才启用 HTTPS |
+| `RELAY_HTTPS_REDIRECT_PORT` | `0` | 启用 TLS 后，另开 HTTP 端口 301 到 HTTPS（如 `80`） |
+| `RELAY_PUBLIC_ORIGIN` | 空 | 对外地址，用于 OAuth 回跳；如 `https://relay.example.com` |
+| `RELAY_DSH_REDIRECT_URI` | 空 | 单独指定 DSH 回调；优先于 `RELAY_PUBLIC_ORIGIN` |
+| `RELAY_UPSTREAM` | `https://api.deepseek.com` | 默认上游（数据库没有配置时兜底） |
+| `RELAY_UPSTREAM_KEY` | 空 | 全局 API Key；设置后客户端不必再填 |
+| `RELAY_AUTO_DSH_DEFAULT` | `1` | 没有任何 Key 时，自动使用默认 DSH 账号（仅 DeepSeek 上游） |
+| `RELAY_ALLOW_PRIVATE_UPSTREAM` | `0` | 允许上游指向内网（默认拒绝，防 SSRF） |
+| `RELAY_ALLOWED_ORIGINS` | 空 | 逗号分隔的跨域白名单；`*` 表示任意（不带 Cookie） |
+| `RELAY_ALLOW_WEBVIEW_ORIGIN` | `1` | 放行 Android WebView 固定来源 `appassets.androidplatform.net` |
+| `RELAY_ALLOW_NULL_ORIGIN` | `1` | 允许 WebView 的 `Origin: null` |
+| `RELAY_ALLOW_LAN_ORIGINS` | `1` | 允许回环/局域网来源直连 |
+| `RELAY_TRUST_PROXY` | `0` | 在 Nginx/Caddy 后面才开，用于读 `X-Forwarded-For` |
+| `RELAY_HTTPS_BRIDGE_PORT` | `0` | 内置 HTTPS 桥端口。公网走隧道/反代但本地是 HTTP 时，把隧道出口指向此端口，自动补 `X-Forwarded-Proto: https`，详见 `docs/HTTPS-SETUP.md` |
+| `RELAY_PROXY_PREFIXES` | 见上 | 代理路径前缀，逗号分隔 |
+| `RELAY_BACKUP_DIR` | `<data>/backups` | 备份目录 |
+| `RELAY_BACKUP_INTERVAL_HOURS` | `24` | 自动备份间隔；`0` 关闭 |
+| `RELAY_BACKUP_KEEP` | `14` | 最多保留份数，超出删最旧的 |
+| `RELAY_MAX_AUTH_BODY` | 64KB | 登录/设置请求体上限 |
+| `RELAY_MAX_JSON_BODY` | 4MB | 普通 JSON 上限 |
+| `RELAY_MAX_SYNC_BODY` | 32MB | 同步批请求上限 |
+| `RELAY_MAX_PROXY_BODY` | 256MB | 代理上传上限（流式计数） |
+| `RELAY_MAX_PAYLOAD` | 24MB | 单会话 payload 上限 |
+| `RELAY_BATCH_LIMIT` | `200` | 单批同步条数 |
+| `RELAY_CHANGES_PAGE` | `500` | changes 单页条数 |
+| `RELAY_LOGIN_PER_IP` | `10` | 10 分钟内每 IP 登录失败上限 |
+| `RELAY_API_PER_MINUTE` | `600` | 每用户普通 API 每分钟上限 |
+| `RELAY_PROXY_PER_MINUTE` | `120` | 每用户代理每分钟上限 |
+| `RELAY_SYNC_RETENTION_DAYS` | `180` | 变更流水保留天数 |
+| `RELAY_COMPRESS_ABOVE` | `4096` | 超过该字节数才 gzip，0 关闭 |
+| `RELAY_SECRET` | 空 | 加密 DSH/上游 Key 的主密钥；留空自动生成 `data/secret.key` |
+| `RELAY_ADMIN_PASSWORD` | 空 | 首次启动的管理员密码；留空随机生成并打印 |
+| `RELAY_UPDATE_CHECK` | `1` | 是否检查新版本；`0` 完全关闭 |
+| `RELAY_UPDATE_REPO` | `xdtbp/DaFeiYu-relay-server` | GitHub 仓库（`owner/repo`） |
+| `RELAY_UPDATE_TOKEN` | 空 | 仓库私有时的只读令牌（Releases: Read）；公开后无需配置 |
+| `RELAY_UPDATE_URL` | 空 | 自定义 JSON 清单，内网 / 镜像部署时优先于 GitHub |
+| `RELAY_UPDATE_TTL_MS` | `21600000` | 检查结果缓存时长（6 小时） |
+| `RELAY_UPDATE_TIMEOUT_MS` | `8000` | 单次检查超时 |
+| `RELAY_SEARCH_MAX_SCAN` | `20000` | 单次搜索最多扫描多少条会话（防极端库拖死请求） |
+| `RELAY_SEARCH_CACHE_CHARS` | `24000000` | 搜索文本缓存上限（字符）；超出按最早写入淘汰 |
+| `RELAY_LOG_LEVEL` | `info` | `error` / `warn` / `info` / `debug` |
 
 完整示例见 `.env.example`。
 
@@ -140,9 +158,9 @@ RELAY_PORT=8443 node src/server.mjs
 版本号只有一个来源：`package.json`。启动时和每 6 小时各检查一次，**只有远端版本严格大于本地才提醒**（同版本、降级、预发布低于正式版都不提示）：
 
 ```
-发现新版本：v2.7.0 → v2.7.1
-  发布：v2.7.1
-  下载：https://github.com/xdtbp/DaFeiYu-relay-server/releases/tag/v2.7.1
+发现新版本：v2.7.1 → v2.7.2
+  发布：v2.7.2
+  下载：https://github.com/xdtbp/DaFeiYu-relay-server/releases/tag/v2.7.2
   提示：替换程序文件后重启进程即可，数据目录无需迁移。
 ```
 
@@ -165,7 +183,7 @@ RELAY_UPDATE_TOKEN=github_pat_xxx
 也可以完全不访问 GitHub，自建一份清单：
 
 ```json
-{ "version": "2.7.1", "url": "https://example.com/relay/v2.7.1", "notes": "修复若干问题" }
+{ "version": "2.7.2", "url": "https://example.com/relay/v2.7.2", "notes": "修复若干问题" }
 ```
 
 ```bash
@@ -174,7 +192,7 @@ RELAY_UPDATE_URL=https://example.com/relay/latest.json
 
 ---
 
-## 5. 安全
+## 5. 安全清单（公网必做）
 
 1. **上 TLS**：Caddy / Nginx 反代到 `127.0.0.1:8443`，或配置 `RELAY_TLS_CERT/KEY`；
 2. 中继只监听 `127.0.0.1`（反代模式），防火墙只开 443；
@@ -252,17 +270,17 @@ POST /api/v1/proxy/anthropic/v1/messages
 
 **可选增强**：
 
-| 需求           | 做法                               |                               |
-| ------------ | -------------------------------- | ----------------------------- |
-| 指定某套上游       | 请求头 \`x-relay-upstream: <id      | name>\`                       |
-| 使用服务端 DSH 账号 | 请求头 \`x-relay-dsh: <id           | default>\`；不传且没有 Key 时自动用默认账号 |
-| 显式确认同步进度     | `POST /api/v1/sync/ack {cursor}` |                               |
+| 需求 | 做法 |
+| --- | --- |
+| 指定某套上游 | 请求头 `x-relay-upstream: <id|name>` |
+| 使用服务端 DSH 账号 | 请求头 `x-relay-dsh: <id|default>`；不传且没有 Key 时自动用默认账号 |
+| 显式确认同步进度 | `POST /api/v1/sync/ack {cursor}` |
 
 > 客户端只带 `x-relay-token`、不带上游 Key 时，只要 WebUI 里有一个状态正常的默认 DSH 账号，代理会自动用它；不需要在 App 里再填 API Key。
 
 客户端设置页的「中继服务器」有两种接法：
 
-**App（推荐）**：只填地址 + 密钥，密钥是 WebUI「账号与令牌」里创建的 `shr_...`；所有请求带 `x-relay-token`，不再调登录接口。
+**App（推荐，当前客户端已改为这种）**：只填地址 + 密钥，密钥是 WebUI「账号与令牌」里创建的 `shr_...`；所有请求带 `x-relay-token`，不再调登录接口。
 
 - 地址：`https://relay.example.com` 或 `http://192.168.1.x:8443`
 - 密钥：`shr_...`（只显示一次，创建后立刻复制）
@@ -346,7 +364,6 @@ docker run -d --name relay -p 8443:8443 \
   dafeiyu-relay
 ```
 
-
 或 `docker compose -f deploy/docker-compose.yml up -d`。
 
 ### 6.5 单文件分发
@@ -383,10 +400,10 @@ RELAY_DATA=/old/path/relay.db node src/server.mjs
 
 WebUI 有独立的 **「备份与运维」** 页面：
 
-- 立即备份（`VACUUM INTO` 一致性快照）；
+- 立即备份（`VACUUM INTO` 一致性快照，不停机）；
 - 列表显示时间、大小，可下载、校验完整性、删除；
 - 默认每 24 小时自动备份一次，保留最新 14 份（`RELAY_BACKUP_INTERVAL_HOURS` / `RELAY_BACKUP_KEEP` 可调）；
-- 备份默认在 `data/backups/`
+- 备份默认在 `data/backups/`，建议再复制一份到异地。
 
 **恢复（必须离线）**：
 
@@ -417,6 +434,7 @@ BASE=http://127.0.0.1:18443 RELAY_PASSWORD=smoke-test-123 node test/backup-test.
 npm run test:proxy-auth
 npm run test:migration
 npm run test:update      # 版本号比较 + 检查更新，自带本地清单服务器，不联网
+npm run test:search      # 搜索文本抽取 + 多关键词 + 接口端到端
 ```
 
 代理/SSE 测试需要先启动假上游与两个实例：
@@ -454,6 +472,8 @@ relay-server/
 │   ├── ui-backup.png    WebUI 备份与运维截图
 │   └── ui-login.png     登录页截图
 ├── start-windows.bat
+├── 启动-无窗口.vbs      Windows 后台启动（调用 scripts/start-hidden.ps1）
+├── 关闭中继.vbs        Windows 后台停止（调用 scripts/stop-relay.ps1）
 ├── start-linux.sh
 ├── start-mac.sh
 ├── start-https.bat

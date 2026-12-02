@@ -466,28 +466,39 @@ x-request-id, idempotency-key
 
 ### `GET /api/v1/search`（服务端搜索）
 
-标题 + 正文搜索。`payload` 可能是 gzip，服务端解压后匹配。
+标题 + 正文搜索，**返回全部命中，不分页、不截断**。`payload` 可能是 gzip，服务端解压后匹配。
+
+正文范围（不只是消息正文）：
+
+- 用户/助手正文 `message.content`、`message.thinking`
+- 思考块 `blocks[].thinking`
+- 联网搜索的查询词、来源标题、摘要（`blocks[].query` / `results[]` / `citations[]`）
+- 工具调用参数与结果块里的文字、附件文件名
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
-| `q` | 必填 | 查询词，最长 100 字符 |
+| `q` | 必填 | 查询词；按空白切分，**每个词都必须出现**（AND），单个词最长 100 字符，最多 8 个词 |
 | `scope` | `all` | `title` 只搜标题；`all` 标题+正文 |
-| `limit` | 30 | 命中上限，最大 100 |
 
 ```json
 {
-  "query": "发票",
+  "query": "发票 报销",
+  "tokens": ["发票", "报销"],
   "total": 3,
-  "scanned": 800,
+  "scanned": 1508,
   "truncated": false,
-  "ms": 12,
+  "ms": 130,
   "hits": [
-    { "id": "chat_demo_1003", "title": "帮我看看发票", "updatedAt": 1795840000000, "matchIn": "title", "snippet": "第 3 个问题：帮我看看发票" }
+    { "id": "chat_demo_1003", "title": "帮我看看发票", "updatedAt": 1795840000000, "matchIn": "body", "snippet": "…发票怎么贴到报销单上…" }
   ]
 }
 ```
 
-默认扫最近 800 条（按 `updated_at` 倒序），`scope=all` 时扫全部。`truncated=true` 说明还有更老的没扫到。
+- 默认扫描全部会话（上限 `RELAY_SEARCH_MAX_SCAN`，默认 20000 条，防极端库拖死请求）。
+- `truncated=true` 只表示「库里的会话数超过单次扫描上限，还有更老的没扫到」，不是命中被截断。
+- `matchIn`：`title` 表示所有词都出现在标题里，否则为 `body`。
+- 解压后的文本按 `id:rev` 缓存在内存（上限 `RELAY_SEARCH_CACHE_CHARS`，默认 2400 万字符），
+  重复搜索不再解压，1500 条会话约 130ms。
 
 ---
 
@@ -1170,6 +1181,8 @@ await relayFetch(server, '/api/v1/sync/ack', {
 
 ## 13. 版本与变更
 
+- `v2.7.1`：**修复搜索漏结果**。正文提取从「content + blocks[].text」扩展到思考过程（`message.thinking` / `thinking` 块）、联网搜索的查询词/来源标题/摘要、嵌套工具结果、附件文件名——实测同一个词命中数最多差 3 倍；查询词改为按空白切分、全部命中（AND），`发票 报销` 这类多词查询不再要求连续短语；去掉 `sessionsForSearch` 隐式 5000 条上限（此前接口声称扫全部，实际只扫最近 5000），`truncated` 改为「库中还有更老的没扫到」；解压文本按 `id:rev` 缓存（上限 2400 万字符），重复搜索从约 700ms 降到约 130ms。新增 `RELAY_SEARCH_MAX_SCAN` / `RELAY_SEARCH_CACHE_CHARS`，测试 `npm run test:search`。
+- `v2.7.0`：新增**版本更新检查**——启动 1.5 秒后后台检查、长跑每 6 小时复查，控制台发现新版本时打印版本号与下载链接；WebUI「设置 → 版本更新」卡片展示当前/最新版本、发布时间、发布说明，管理员可强制刷新；新增 `GET /api/v1/system/update`（`?force=1` 仅管理员）。版本比较按 semver：数值段逐段比较、预发布按 semver 排序、支持 `v` 前缀与 `+build`，无法解析时视为相等（宁可不提醒也不误报）。只读远端元数据，不下载、不替换文件。版本号统一由 `package.json` 提供。
 - `v2.6.7`：新增**统一存储统计规则 `storage-accounting-v1`**——`GET /api/v1/storage` + WebUI「数据同步 → 存储占用」卡片；明确分层口径：聊天正文（`sessions.size` 原始 JSON 字节，**注意不是压缩后**）、附件按 `files/blobs` 物理去重字节（`app_files.size` 逻辑引用量单列，**不进合计**）、备份副本单列（`totalLive` 不含备份）。规则全文见 `docs/STORAGE-RULE.md`。
 - `v2.6.6`：**WebUI 按 Linear 设计规范重写视觉**（参照 `awesome-design-md/linear.app/DESIGN.md`）——四种表面阶梯（canvas `#010102` → surface-1 `#0f1011` → surface-2 `#18191a` + hairline `#23252a` 边框）替代阴影分层，lavender `#5e6ad2` 作唯一强调色，圆角统一 8/12px，hover 改为表面提升，聚焦环改 2px lavender 半透明；深色下彻底去掉阴影（Linear 的「无阴影」原则），弹层用 `--shadow-pop`；代码高亮分两套（浅色 Atom One Light / 深色 One Dark）。**备份界面新增「附件备份」统计**（`GET /api/v1/backups` 返回 `blobs:{files,bytes}`），不再只显示数据库那 13.9MB。
 - `v2.6.5`：**备份改为包含附件原件**——`backup()` 之外新增 `backupBlobs()`，把 `files/blobs`（内容寻址、只增不改）增量镜像到 `backups/blobs`，解决「导入 200MB 但备份只有 13MB、换机恢复丢图片」的问题；备份返回新增 `blobs` 统计（total/bytes/copied/skipped）。同时修复**导入临时包泄漏**：进程被强杀时 `finally` 不执行，225MB 的 `files/tmp/imp_*.zip` 会永久占盘（实测残留 450MB），现在启动时和每 10 分钟维护周期清理 mtime 超过 2 小时的 `imp_*.zip`。

@@ -174,6 +174,12 @@ const loadSecret = () => {
 
 const KEY = loadSecret()
 
+/**
+ * 进程级运行时密钥：没有显式 RELAY_SECRET 时就是 data/secret.key。
+ * 只暴露给同进程内需要派生签名/加密密钥的模块，避免各子系统各自 fallback 到硬编码值。
+ */
+export const runtimeSecret = () => KEY
+
 export class SecretBox {
   /** AAD 把密文绑定到具体记录，防止把 A 账号的令牌挪到 B 账号下 */
   static seal(plaintext, aad = '') {

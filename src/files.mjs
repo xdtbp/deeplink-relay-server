@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync, w
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { config } from './config.mjs'
+import { runtimeSecret } from './crypto.mjs'
 
 const IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 const TEXT_EXT = new Set(['txt', 'md', 'csv', 'json', 'xml', 'log'])
@@ -41,7 +42,8 @@ export class FileArchive {
     this.tmpDir = path.join(this.dir, 'tmp')
     mkdirSync(this.blobsDir, { recursive: true })
     mkdirSync(this.tmpDir, { recursive: true })
-    this.secret = config.files.tokenSecret || config.secret || 'relay-file-token-dev'
+    // 未显式配置时复用进程级 data/secret.key；绝不回退到硬编码公开串，否则票据可被跨实例伪造。
+    this.secret = config.files.tokenSecret || config.secret || runtimeSecret()
   }
 
   blobPath(sha) {

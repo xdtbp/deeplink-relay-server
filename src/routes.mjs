@@ -29,7 +29,8 @@ import {
 } from './auth.mjs'
 import { handleProxy, assertSafeUpstream } from './proxy.mjs'
 import { importArchive, openZipFile, listSessionEntries } from './archive-import.mjs'
-import { describeSettings, writeSetting, readSetting } from './settings.mjs'
+import { describeSettings, writeSetting, readSetting, retentionPolicy } from './settings.mjs'
+import { cachedSessionText, collectSessionText, matchSession, tokenizeQuery } from './search.mjs'
 import { checkForUpdate } from './update.mjs'
 import {
   startLogin,
@@ -106,6 +107,53 @@ const upstreamView = (row) => ({
 })
 
 const accountView = (row) => publicAccount(row)
+
+const asMoney = (value) => {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : null
+}
+
+/** DeepSeek 兼容余额返回：优先 balance_infos 里的 CNY，其次第一条；再退到顶层 balance 字段 */
+const balanceFromUpstreamPayload = (payload) => {
+  const root = payload?.data && typeof payload.data === 'object' ? payload.data : payload
+  const infos = Array.isArray(root?.balance_infos) ? root.balance_infos : []
+  const picked = infos.find((item) => String(item?.currency || '').toUpperCase() === 'CNY') || infos[0] || null
+  const raw = picked
+    ? (picked.total_balance ?? picked.balance ?? picked.totalBalance)
+    : (root?.balance ?? root?.total_balance ?? root?.totalBalance)
+  const balance = asMoney(raw)
+  if (balance === null) return null
+  return {
+    balance,
+    currency: String(picked?.currency ?? root?.currency ?? 'CNY').toUpperCase() || 'CNY',
+  }
+}
+
+/** DSH 账号的余额在 profile.balance/bonus 里；统一映射成和 API 上游相同的展示字段 */
+const dshBalanceInfo = (row) => {
+  let profile = {}
+  try {
+    profile = JSON.parse(row.profile || '{}')
+  } catch {
+    profile = {}
+  }
+  const normal = Array.isArray(profile.balance) ? profile.balance : []
+  const bonus = Array.isArray(profile.bonus) ? profile.bonus : []
+  const wallets = [...normal, ...bonus]
+    .map((item) => ({
+      currency: String(item?.currency || '').toUpperCase() || 'CNY',
+      balance: asMoney(item?.balance),
+    }))
+    .filter((item) => item.balance !== null)
+  const picked = normal.find((item) => String(item?.currency || '').toUpperCase() === 'CNY') || normal[0] || wallets[0] || null
+  const balance = picked ? asMoney(picked.balance) : null
+  return {
+    balance,
+    currency: String(picked?.currency || '').toUpperCase() || (wallets[0]?.currency ?? ''),
+    checkedAt: Number(profile.checkedAt) || 0,
+    wallets,
+  }
+}
 
 /** 令牌视图：capabilities 存的是 JSON，这里解析成数组给前端 */
 const tokenView = (row) => {
@@ -296,13 +344,43 @@ const adminSessionRoutes = async (req, res, url, ctx, auth) => {
       ? { title: String(body.title ?? '').trim().slice(0, 255) }
       // 支持置顶(true)与取消置顶(false)：body.pinned 缺省时按 true 处理（兼容旧调用）
       : { pinned: body.pinned === undefined ? true : Boolean(body.pinned) }
-    const changes = store.patchSessionMeta(user.id, id, patch)
+    const changes = store.patchSessionMeta(user.id, id, patch, auth.tokenRow?.id)
     if (!changes) {
       fail(req, res, 404, 'not_found', '会话不存在')
       return
     }
     store.audit(user.id, field === 'title' ? 'chat.rename' : 'chat.pin', id, '', clientIp(req))
     json(req, res, 200, { ok: true })
+    return
+  }
+
+  // 清空回收站必须放在通用 /web/chats/:id DELETE 之前，否则 "trash" 会被当成会话 id 截胡
+  if (url.pathname === `${base}/trash` && req.method === 'DELETE') {
+    if (!isAdmin(auth)) {
+      fail(req, res, 403, 'forbidden', '需要管理员权限')
+      return
+    }
+    const count = store.purgeTrash(user.id)
+    store.audit(user.id, 'chat.trash_empty', String(count), '', clientIp(req))
+    json(req, res, 200, { ok: true, count })
+    return
+  }
+
+  // 兼容 WebUI 的显式「移入回收站」路径； generic DELETE /web/chats/:id 也保留为软删除
+  const trashOne = url.pathname.match(/^\/web\/chats\/([^/]+)\/trash$/)
+  if (trashOne && req.method === 'DELETE') {
+    if (!isAdmin(auth)) {
+      fail(req, res, 403, 'forbidden', '需要管理员权限')
+      return
+    }
+    const id = decodeURIComponent(trashOne[1])
+    const result = store.softDeleteSession(user.id, id, readRetention(store))
+    if (!result.ok) {
+      fail(req, res, result.reason === 'not_found' ? 404 : 400, result.reason, '无法删除该会话')
+      return
+    }
+    store.audit(user.id, 'chat.trash', id, '', clientIp(req))
+    json(req, res, 200, { ok: true, deletedAt: result.deletedAt })
     return
   }
 
@@ -344,17 +422,6 @@ const adminSessionRoutes = async (req, res, url, ctx, auth) => {
     }
     store.audit(user.id, 'chat.restore', id, '', clientIp(req))
     json(req, res, 200, { ok: true, rev: result.rev })
-    return
-  }
-
-  if (url.pathname === `${base}/trash` && req.method === 'DELETE') {
-    if (!isAdmin(auth)) {
-      fail(req, res, 403, 'forbidden', '需要管理员权限')
-      return
-    }
-    const count = store.purgeTrash(user.id)
-    store.audit(user.id, 'chat.trash_empty', String(count), '', clientIp(req))
-    json(req, res, 200, { ok: true, count })
     return
   }
 
@@ -442,7 +509,10 @@ const syncRoutes = async (req, res, url, ctx, auth) => {
 
   /**
    * 服务端搜索：标题 + 正文。
-   * payload 可能是 gzip，必须解压后匹配；默认扫最近 800 条，scope=all 扫全部。
+   *
+   * 正文不只看 content / blocks[].text——思考过程、联网搜索来源、工具参数、附件名都算。
+   * 查询词按空白切分后要求全部命中（AND）；命中列表不截断，`truncated` 只表示
+   * 「库里会话数超过单次扫描上限」，是一个诚实的信号。
    */
   if (url.pathname === '/api/v1/search') {
     const rawQuery = String(url.searchParams.get('q') ?? '').trim()
@@ -450,54 +520,45 @@ const syncRoutes = async (req, res, url, ctx, auth) => {
       fail(req, res, 400, 'invalid_request', '缺少查询词 q')
       return
     }
-    // 客户端要「完整搜索列表」：不截命中数，不限扫描条数。
-    // 但给一个足够高的硬上限防止误传 q=空 之类把库扫爆。
-    const needle = rawQuery.toLowerCase().slice(0, 100)
+    const tokens = tokenizeQuery(rawQuery)
+    if (!tokens.length) {
+      fail(req, res, 400, 'invalid_request', '查询词不合法')
+      return
+    }
     const scope = url.searchParams.get('scope') === 'title' ? 'title' : 'all'
-    const max = 100000
-    const rows = store.sessionsForSearch(user.id, max)
-    const hits = []
     const started = Date.now()
+    const rows = store.sessionsForSearch(user.id, config.search.maxScan)
+    const totalSessions = store.countSessions(user.id)
+    const hits = []
     for (const row of rows) {
       const title = String(row.title || '')
-      const titleHit = title.toLowerCase().includes(needle)
-      let body = ''
-      let bodyHit = false
-      if (scope === 'all' && !titleHit) {
-        try {
-          const payload = store.sessionPayload(row)?.payload
-          const parts = []
-          for (const m of payload?.messages ?? []) {
-            if (typeof m?.content === 'string') parts.push(m.content)
-            for (const b of m?.blocks ?? []) if (typeof b?.text === 'string') parts.push(b.text)
-          }
-          body = parts.join('\n')
-          bodyHit = body.toLowerCase().includes(needle)
-        } catch {
-          continue
-        }
+      const lowerTitle = title.toLowerCase()
+      // 标题已经包含全部查询词时不必再解压正文，省掉大部分「搜标题」场景的开销
+      const titleOnly = tokens.every((token) => lowerTitle.includes(token))
+      let text = ''
+      if (scope === 'all' && !titleOnly) {
+        // 缓存键必须带 userId：会话 id 由客户端提供，不同用户可能撞 id
+        text = cachedSessionText(`${user.id}:${row.id}:${row.rev}`, () =>
+          collectSessionText(store.sessionPayload(row)?.payload)
+        )
       }
-      if (!titleHit && !bodyHit) continue
-      let snippet = ''
-      if (titleHit) snippet = title.slice(0, 300)
-      else {
-        const at = body.toLowerCase().indexOf(needle)
-        const from = Math.max(0, at - 80)
-        snippet = (from > 0 ? '…' : '') + body.slice(from, at + needle.length + 200).replace(/\s+/g, ' ')
-      }
+      const matched = matchSession({ title, text }, tokens)
+      if (!matched) continue
       hits.push({
         id: row.id,
         title,
         updatedAt: row.updated_at,
-        matchIn: titleHit ? 'title' : 'body',
-        snippet,
+        matchIn: matched.matchIn,
+        snippet: matched.snippet,
       })
     }
     json(req, res, 200, {
       query: rawQuery,
+      tokens,
       total: hits.length,
       scanned: rows.length,
-      truncated: rows.length >= max,
+      // 只有真的还有更老的会话没扫到才为 true
+      truncated: rows.length < totalSessions,
       ms: Date.now() - started,
       hits,
     })
@@ -515,8 +576,8 @@ const syncRoutes = async (req, res, url, ctx, auth) => {
     const last = rows.length ? rows[rows.length - 1].seq : since
     const hasMore = rows.length >= limit && last < max
     const nextCursor = hasMore ? last : max
-    // 顺手记录设备进度：客户端不用改代码，过期流水才有机会被清理
-    store.ackCursor(user.id, auth.tokenRow.id, nextCursor)
+    // 读 changes 不等于客户端已应用：游标只能由 /api/v1/sync/ack 在客户端落盘后显式推进。
+    // 否则「拿到但还没写盘就崩溃」的设备会被服务器误判为已确认，过期流水可能被提前清理。
     json(req, res, 200, {
       // 分页未取完时把游标停在最后一条，下一次从这里继续，避免丢变更
       cursor: nextCursor,
@@ -692,6 +753,8 @@ const upstreamRoutes = async (req, res, url, ctx, auth) => {
   const { store } = ctx
 
   if (url.pathname === '/api/v1/upstreams' && req.method === 'GET') {
+    // 上游配置是管理员域：普通用户走默认代理即可，不应枚举内部上游名称/baseUrl。
+    if (!guardAdmin(req, res, auth)) return
     json(req, res, 200, {
       upstreams: store.listUpstreams().map(upstreamView),
       env: { baseUrl: config.upstream, hasKey: Boolean(config.upstreamKey) },
@@ -707,22 +770,38 @@ const upstreamRoutes = async (req, res, url, ctx, auth) => {
     if (!guardAdmin(req, res, auth)) return
     const rows = store.listAllUpstreams(auth.user.id)
     json(req, res, 200, {
-      upstreams: rows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        source: row.source,
-        priority: Number(row.priority ?? 100),
-        minBalance: Number(row.min_balance ?? 0),
-        // DSH 账号的 status 为 ok/expired/error；只有明确的失效状态才算停用
-        enabled: row.source === 'dsh'
-          ? !['expired', 'error', 'invalid', 'revoked'].includes(String(row.status || ''))
-          : Boolean(row.enabled),
-        isDefault: Boolean(row.is_default),
-        baseUrl: row.base_url || '',
-        status: row.status || '',
-        hasKey: row.has_key === undefined ? undefined : Boolean(row.has_key),
-      })),
-      policy: '按优先级从上到下调用；余额低于阈值时跳过（仅 DSH 账号可查余额）',
+      upstreams: rows.map((row) => {
+        const money = row.source === 'dsh'
+          ? dshBalanceInfo(row)
+          : {
+              balance: asMoney(row.balance),
+              currency: String(row.balance_currency || '').toUpperCase(),
+              checkedAt: Number(row.balance_checked_at) || 0,
+              error: String(row.balance_error || ''),
+              wallets: [],
+            }
+        return {
+          id: row.id,
+          name: row.name,
+          source: row.source,
+          priority: Number(row.priority ?? 100),
+          minBalance: Number(row.min_balance ?? 0),
+          // DSH 账号的 status 为 ok/expired/error；只有明确的失效状态才算停用
+          enabled: row.source === 'dsh'
+            ? !['expired', 'error', 'invalid', 'revoked'].includes(String(row.status || ''))
+            : Boolean(row.enabled),
+          isDefault: Boolean(row.is_default),
+          baseUrl: row.base_url || '',
+          status: row.status || '',
+          hasKey: row.has_key === undefined ? undefined : Boolean(row.has_key),
+          ...(money.balance === null || money.balance === undefined ? {} : { balance: money.balance }),
+          balanceCurrency: money.currency || '',
+          balanceCheckedAt: money.checkedAt || 0,
+          balanceError: money.error || '',
+          wallets: money.wallets || [],
+        }
+      }),
+      policy: '按优先级从上到下调用；余额低于阈值时跳过（API 上游需先刷新余额缓存）',
     })
     return
   }
@@ -781,6 +860,54 @@ const upstreamRoutes = async (req, res, url, ctx, auth) => {
     // 兼容旧客户端：PATCH 的响应要带回更新后的上游视图
     json(req, res, 200, { ok: true, upstream: upstreamView(store.getUpstream(id)) })
     return
+  }
+
+  /** 主动查询 API 上游余额（DeepSeek /user/balance），结果缓存后供阈值跳过使用 */
+  const upBalance = /^\/api\/v1\/upstreams\/([^/]+)\/balance$/.exec(url.pathname)
+  if (upBalance && req.method === 'POST') {
+    if (!guardAdmin(req, res, auth)) return
+    const id = decodeURIComponent(upBalance[1])
+    const row = store.getUpstream(id)
+    if (!row) {
+      fail(req, res, 404, 'not_found', '上游不存在')
+      return
+    }
+    // 余额是账号级数据：只用该上游自己保存的 Key，不回退到全局 RELAY_UPSTREAM_KEY，避免把默认 Key 发到别的 Base URL。
+    const key = store.decryptUpstreamKey(row)
+    if (!key) {
+      store.setUpstreamBalance(row.id, { error: '未配置 API Key' })
+      fail(req, res, 400, 'no_key', '该上游没有 API Key，无法查询余额')
+      return
+    }
+    try {
+      await assertSafeUpstream(row.base_url)
+      const response = await fetch(`${row.base_url.replace(/\/+$/, '')}/user/balance`, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${key}`, 'x-api-key': key },
+        signal: AbortSignal.timeout(8000),
+      })
+      const text = await response.text()
+      let payload
+      try {
+        payload = JSON.parse(text)
+      } catch {
+        throw new HttpError(502, 'upstream_error', `余额接口返回非 JSON（HTTP ${response.status}）`)
+      }
+      if (!response.ok) {
+        throw new HttpError(502, 'upstream_error', `余额接口 HTTP ${response.status}：${text.slice(0, 120)}`)
+      }
+      const money = balanceFromUpstreamPayload(payload)
+      if (!money) throw new HttpError(502, 'upstream_error', '余额接口返回无法识别')
+      store.setUpstreamBalance(row.id, { balance: money.balance, currency: money.currency, error: '' })
+      store.audit(auth.user.id, 'upstream.balance', row.id, `${money.currency} ${money.balance}`, clientIp(req))
+      json(req, res, 200, { ok: true, balance: money.balance, currency: money.currency, checkedAt: Date.now() })
+      return
+    } catch (error) {
+      store.setUpstreamBalance(row.id, { error: error.message })
+      const status = error instanceof HttpError ? error.status : 502
+      fail(req, res, status, error.code || 'upstream_error', error.message)
+      return
+    }
   }
 
   if (url.pathname === '/api/v1/upstreams' && req.method === 'POST') {
@@ -1094,6 +1221,20 @@ const userRoutes = async (req, res, url, ctx, auth) => {
         fail(req, res, 400, 'invalid_request', '不能停用自己')
         return
       }
+      const targetUser = store.findUserById(id)
+      if (!targetUser) {
+        fail(req, res, 404, 'not_found', '用户不存在')
+        return
+      }
+      if (
+        body.disabled === true &&
+        targetUser.is_admin &&
+        !targetUser.disabled &&
+        store.countActiveAdmins(id) === 0
+      ) {
+        fail(req, res, 400, 'last_admin', '不能停用最后一个可用管理员')
+        return
+      }
       if (body.password !== undefined) {
         if (String(body.password).length < 8) {
           fail(req, res, 400, 'weak_password', '密码至少 8 位')
@@ -1110,6 +1251,15 @@ const userRoutes = async (req, res, url, ctx, auth) => {
     if (req.method === 'DELETE') {
       if (id === auth.user.id) {
         fail(req, res, 400, 'invalid_request', '不能删除自己')
+        return
+      }
+      const targetUser = store.findUserById(id)
+      if (!targetUser) {
+        fail(req, res, 404, 'not_found', '用户不存在')
+        return
+      }
+      if (targetUser.is_admin && !targetUser.disabled && store.countActiveAdmins(id) === 0) {
+        fail(req, res, 400, 'last_admin', '不能删除最后一个可用管理员')
         return
       }
       store.deleteUser(id)
@@ -1149,9 +1299,9 @@ const webState = (store, auth, req) => ({
   usage: store.callStats(auth.user.id, 7),
   tokens: store.listTokens(auth.user.id).map(tokenView),
   users: auth.user.is_admin ? store.listUsers() : [],
-  upstreams: store.listUpstreams().map(upstreamView),
+  upstreams: auth.user.is_admin ? store.listUpstreams().map(upstreamView) : [],
   dshAccounts: store.listDsh(auth.user.id).map(accountView),
-  envUpstream: { baseUrl: config.upstream, hasKey: Boolean(config.upstreamKey) },
+  envUpstream: auth.user.is_admin ? { baseUrl: config.upstream, hasKey: Boolean(config.upstreamKey) } : null,
   backup: {
     dir: store.backupDir(),
     intervalHours: config.backup.intervalHours,
@@ -1401,25 +1551,18 @@ const webRoutes = async (req, res, url, ctx) => {
     }
     importJobs.set(jobId, job)
 
+    // 替换模式需要先知道「导入前存在哪些会话」，导入后给不在归档里的会话补墓碑。
+    // 不能先物理清空 sessions/changes：那会把 rev 归零、删掉墓碑，离线客户端重连后可能把旧会话重新推回来。
+    const existingBefore = replace ? store.listSessionIndex(auth.user.id) : null
+
     void (async () => {
       try {
-        let floorUpdatedAt = null
         if (replace) {
-          // 导入 = 彻底替换：清空会话、回收站、同步流水（含墓碑），从零开始。
-          // 注意：purgeAll 下不传 floorUpdatedAt——旧库的 updated_at 可能已被上一次
-          // 导入污染成「导入时刻」，拿它当 floor 会把新导入的时间再次抬到同一瞬间，
-          // 结果所有会话挤在几秒内：时间分组消失、排序错乱。彻底清空就该完全从零。
-          const cleared = store.clearUserSessions(auth.user.id, { purgeAll: true })
-          const blobs = ctx.files ? ctx.files.pruneOrphanBlobs() : 0
-          job.cleared = cleared.sessions
-          job.tombstones = cleared.tombstones
-          log.warn('chat.import_cleared', {
-            user: auth.user.id,
-            sessions: cleared.sessions,
-            tombstones: cleared.tombstones,
-            files: cleared.files,
-            blobs,
-          })
+          // 只清文件索引；会话与同步流水保留，导入按同 id 覆盖 rev+1，缺失项导入后补 deleted=1。
+          const clearedFiles = store.clearUserFiles(auth.user.id)
+          job.cleared = 0
+          job.filesCleared = clearedFiles.files
+          log.warn('chat.import_replace_files_cleared', { user: auth.user.id, files: clearedFiles.files })
         }
         const result = await importArchive(archive, {
           store,
@@ -1427,13 +1570,34 @@ const webRoutes = async (req, res, url, ctx) => {
           userId: auth.user.id,
           includeImages,
           overwrite: replace ? true : overwrite,
-          floorUpdatedAt,
           onProgress: (p) => {
             job.done = p.done
             job.total = p.total
             if (p.title) job.title = p.title
           },
         })
+        if (replace && existingBefore) {
+          let tombstoned = 0
+          for (const row of existingBefore) {
+            if (incomingIds.has(row.id) || row.deleted) continue
+            const tombstone = store.upsertSession(auth.user.id, row.id, {
+              baseRev: row.rev,
+              updatedAt: Date.now(),
+              deleted: true,
+              payload: null,
+            }, auth.tokenRow?.id)
+            if (!tombstone?.conflict) tombstoned += 1
+          }
+          job.tombstones = tombstoned
+          job.blobsPruned = ctx.files ? ctx.files.pruneOrphanBlobs() : 0
+          log.warn('chat.import_replaced', {
+            user: auth.user.id,
+            imported: result.imported,
+            tombstoned,
+            filesCleared: job.filesCleared ?? 0,
+            blobsPruned: job.blobsPruned ?? 0,
+          })
+        }
         Object.assign(job, result, { stage: 'done', done: total, finishedAt: Date.now() })
         store.audit(
           auth.user.id,
@@ -1495,6 +1659,8 @@ const webRoutes = async (req, res, url, ctx) => {
       failed: job.failed,
       images: job.images,
       cleared: job.cleared ?? 0,
+      filesCleared: job.filesCleared ?? 0,
+      blobsPruned: job.blobsPruned ?? 0,
       tombstones: job.tombstones ?? 0,
       replace: job.replace,
       title: job.title,
@@ -1600,7 +1766,7 @@ const webRoutes = async (req, res, url, ctx) => {
       fail(req, res, 403, 'forbidden', '需要管理员权限')
       return
     }
-    const count = store.touchAllSessions(auth.user.id)
+    const count = store.touchAllSessions(auth.user.id, auth.tokenRow?.id)
     store.audit(auth.user.id, 'sync.full', String(count), '', clientIp(req))
     json(req, res, 200, { ok: true, count })
     return
@@ -1722,9 +1888,12 @@ const webRoutes = async (req, res, url, ctx) => {
     else if (action === 'checkpoint') result = store.checkpoint()
     else if (action === 'integrity') result = store.integrityCheck()
     else if (action === 'prune') {
+      // 手动清理必须与后台维护读取同一份 WebUI 设置；否则设置页改了保留期，手动清理仍按环境变量算。
+      const policy = retentionPolicy(store)
       result = {
-        changes: store.pruneChanges(Date.now() - config.sync.retentionDays * 86400_000),
-        calls: store.pruneCalls(Date.now() - config.callRetentionDays * 86400_000),
+        changes: store.pruneChanges(Date.now() - policy.syncDays * 86400_000),
+        calls: store.pruneCalls(Date.now() - policy.callsDays * 86400_000),
+        trash: store.pruneTrash(Date.now() - policy.trashDays * 86400_000),
       }
     } else {
       fail(req, res, 400, 'invalid_request', '未知维护动作')

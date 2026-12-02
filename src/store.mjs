@@ -62,6 +62,12 @@ CREATE TABLE IF NOT EXISTS upstreams (
   api_key_enc TEXT NOT NULL DEFAULT '',
   enabled     INTEGER NOT NULL DEFAULT 1,
   is_default  INTEGER NOT NULL DEFAULT 0,
+  priority    INTEGER NOT NULL DEFAULT 100,
+  min_balance REAL NOT NULL DEFAULT 0,
+  balance     REAL,
+  balance_currency TEXT NOT NULL DEFAULT '',
+  balance_checked_at INTEGER NOT NULL DEFAULT 0,
+  balance_error TEXT NOT NULL DEFAULT '',
   created_at  INTEGER NOT NULL,
   updated_at  INTEGER NOT NULL
 );
@@ -232,7 +238,7 @@ export class Store {
   #migrate() {
     const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
     // 迁移脚本整体幂等（add 会先查列是否存在），所以只在已是最新版本时跳过
-    if (version >= 7) return
+    if (version >= 8) return
     const columns = (table) =>
       new Set(this.#db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name))
     const add = (table, column, ddl) => {
@@ -269,12 +275,17 @@ export class Store {
     add('sessions', 'pinned', 'pinned INTEGER NOT NULL DEFAULT 0')
     // v7：上游优先级与余额阈值
     //   priority：小的先用（0 最高），同值时按创建时间
-    //   min_balance：低于该值（分/元由上游决定，统一用最小单位）跳过；0 表示不检查
+    //   min_balance：低于该值跳过；0 表示不检查（单位与上游返回的余额一致）
     add('upstreams', 'priority', 'priority INTEGER NOT NULL DEFAULT 100')
     add('upstreams', 'min_balance', 'min_balance REAL NOT NULL DEFAULT 0')
     add('dsh_accounts', 'priority', 'priority INTEGER NOT NULL DEFAULT 100')
     add('dsh_accounts', 'min_balance', 'min_balance REAL NOT NULL DEFAULT 0')
-    this.#db.exec('PRAGMA user_version = 7;')
+    // v8：API 上游余额缓存。查询是主动的，结果落库后 defaultUpstream 才能按阈值跳过。
+    add('upstreams', 'balance', 'balance REAL')
+    add('upstreams', 'balance_currency', "balance_currency TEXT NOT NULL DEFAULT ''")
+    add('upstreams', 'balance_checked_at', 'balance_checked_at INTEGER NOT NULL DEFAULT 0')
+    add('upstreams', 'balance_error', "balance_error TEXT NOT NULL DEFAULT ''")
+    this.#db.exec('PRAGMA user_version = 8;')
   }
 
   #stmt(sql) {
@@ -398,6 +409,13 @@ export class Store {
 
   setDisabled(userId, disabled) {
     this.#stmt('UPDATE users SET disabled = ? WHERE id = ?').run(disabled ? 1 : 0, userId)
+  }
+
+  /** 排除某个用户后，还剩多少个启用中的管理员；用于阻止把最后一个管理员停掉/删掉 */
+  countActiveAdmins(excludeId = '') {
+    return this.#stmt(
+      'SELECT COUNT(*) AS n FROM users WHERE is_admin = 1 AND disabled = 0 AND id <> ?'
+    ).get(String(excludeId)).n
   }
 
   deleteUser(id) {
@@ -558,7 +576,7 @@ export class Store {
   listUpstreams() {
     return this.#stmt(
       `SELECT id, name, kind, base_url, enabled, is_default, created_at, updated_at,
-              priority, min_balance,
+              priority, min_balance, balance, balance_currency, balance_checked_at, balance_error,
               CASE WHEN api_key_enc = '' THEN 0 ELSE 1 END AS has_key
        FROM upstreams ORDER BY priority ASC, is_default DESC, created_at`
     ).all()
@@ -571,6 +589,7 @@ export class Store {
   listAllUpstreams(userId) {
     const api = this.#stmt(
       `SELECT id, name, kind, base_url, enabled, is_default, priority, min_balance,
+              balance, balance_currency, balance_checked_at, balance_error,
               CASE WHEN api_key_enc = '' THEN 0 ELSE 1 END AS has_key,
               created_at, updated_at
        FROM upstreams ORDER BY priority ASC, created_at`
@@ -611,6 +630,30 @@ export class Store {
     return this.#stmt(`UPDATE upstreams SET ${sets.join(', ')} WHERE id = ?`).run(...args).changes > 0
   }
 
+  /** 记录 API 上游最近一次余额查询结果；失败时只更新 error/checked_at，保留旧余额 */
+  setUpstreamBalance(id, { balance, currency = '', error = '' } = {}) {
+    const at = now()
+    const hasBalance = balance !== undefined && balance !== null && Number.isFinite(Number(balance))
+    return this.#stmt(
+      `UPDATE upstreams
+       SET balance = CASE WHEN ? THEN ? ELSE balance END,
+           balance_currency = CASE WHEN ? THEN ? ELSE balance_currency END,
+           balance_checked_at = ?,
+           balance_error = ?,
+           updated_at = ?
+       WHERE id = ?`
+    ).run(
+      hasBalance ? 1 : 0,
+      hasBalance ? Number(balance) : null,
+      hasBalance ? 1 : 0,
+      String(currency || '').slice(0, 12),
+      at,
+      String(error || '').slice(0, 200),
+      at,
+      id
+    ).changes > 0
+  }
+
   /** 可用的 API 上游，按优先级排序（余额/停用过滤在前端与代理各自处理） */
   enabledUpstreamsByPriority() {
     return this.#stmt(
@@ -633,7 +676,7 @@ export class Store {
        ORDER BY is_default DESC, priority ASC, created_at`
     ).all()
     if (!rows.length) return null
-    // 余额信息只对 DSH 账号有意义，API 上游的余额中继无从得知，视为可用
+    // API 上游余额来自「刷新余额」后的缓存；未知余额不拦，避免误伤
     for (const row of rows) {
       const min = Number(row.min_balance ?? 0)
       if (min <= 0) return row
@@ -725,11 +768,29 @@ export class Store {
   }
 
   defaultDsh(userId) {
-    return (
-      this.#stmt(
-        'SELECT * FROM dsh_accounts WHERE user_id = ? AND status = ? ORDER BY is_default DESC, created_at LIMIT 1'
-      ).get(userId, 'ok') ?? null
-    )
+    const rows = this.#stmt(
+      `SELECT * FROM dsh_accounts
+       WHERE user_id = ? AND status = ?
+       ORDER BY is_default DESC, priority ASC, created_at`
+    ).all(userId, 'ok')
+    if (!rows.length) return null
+    for (const row of rows) {
+      const min = Number(row.min_balance ?? 0)
+      if (min <= 0) return row
+      let profile = {}
+      try {
+        profile = JSON.parse(row.profile || '{}')
+      } catch {
+        profile = {}
+      }
+      const wallets = Array.isArray(profile.balance) ? profile.balance : []
+      const picked = wallets.find((item) => String(item?.currency || '').toUpperCase() === 'CNY') || wallets[0] || null
+      const known = Number(picked?.balance)
+      if (!Number.isFinite(known)) return row
+      if (known >= min) return row
+    }
+    // 全部低于阈值时退回第一个可用账号，避免彻底不可用
+    return rows[0]
   }
 
   countDsh(userId) {
@@ -901,27 +962,44 @@ export class Store {
     })
   }
 
-  /** 彻底删除：物理移除会话与变更流水 */
+  /**
+   * 彻底删除：物理移除会话，但保留删除墓碑。
+   * 直接 purge 一条未软删会话时必须先补 tombstone；否则离线设备重连会把旧会话重新推回来。
+   */
   purgeSession(userId, id) {
     return this.#write(() => {
-      const changes = this.#stmt('DELETE FROM sessions WHERE user_id = ? AND id = ?').run(userId, id).changes
-      this.#stmt('DELETE FROM changes WHERE user_id = ? AND session_id = ?').run(userId, id)
-      return changes > 0
+      const current = this.getSession(userId, id)
+      if (!current) return false
+      const at = now()
+      if (!current.deleted) {
+        const rev = Number(current.rev || 0) + 1
+        this.#stmt(
+          'INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 1, ?)'
+        ).run(userId, id, rev, current.updated_at, at)
+      }
+      // 只清非墓碑流水；deleted=1 的墓碑留给还没同步到删除信号的设备。
+      this.#stmt('DELETE FROM changes WHERE user_id = ? AND session_id = ? AND deleted = 0').run(userId, id)
+      return this.#stmt('DELETE FROM sessions WHERE user_id = ? AND id = ?').run(userId, id).changes > 0
     })
   }
 
   /**
-   * 触发全量同步：把每条存活会话刷一条 changes，让设备下次拉取时重新校验。
-   * 不改 rev / payload，避免客户端误判为内容变更而覆盖本地编辑。
+   * 触发全量同步：把每条存活会话 bump 一个 rev 并写 changes。
+   * 只改 rev，不改 payload / updated_at；客户端按 rev 发现比自己新后拉取，拿到的仍是同一份内容。
+   * 之前插同 rev 的 changes 会被按 rev 去重的客户端直接忽略，等于没有触发。
    */
-  touchAllSessions(userId) {
+  touchAllSessions(userId, origin = '') {
     const rows = this.#stmt('SELECT id, rev, updated_at FROM sessions WHERE user_id = ? AND deleted = 0').all(userId)
     if (!rows.length) return 0
     this.#write(() => {
       for (const row of rows) {
+        const nextRev = Number(row.rev || 0) + 1
+        const updatedAt = Number(row.updated_at) || now()
+        this.#stmt('UPDATE sessions SET rev = ? WHERE user_id = ? AND id = ?').run(nextRev, userId, row.id)
         this.#stmt(
           'INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 0, ?)'
-        ).run(userId, row.id, row.rev, row.updated_at, now())
+        ).run(userId, row.id, nextRev, updatedAt, now())
+        this.#emitChange({ userId, sessionId: row.id, rev: nextRev, updatedAt, deleted: false, origin })
       }
     })
     return rows.length
@@ -941,16 +1019,13 @@ export class Store {
    *    否则客户端 LWW 判定「本地更新」而拒绝采纳导入内容。
    */
   /**
-   * 清空该用户全部会话（含回收站）与同步流水。
+   * 清空该用户全部会话（含回收站）与非墓碑同步流水。
    *
-   * 两种模式：
-   *  - 默认（保留墓碑）：只为「不在 keepIds 里」的 id 写 changes.deleted=1，让客户端能同步删除。
-   *  - purgeAll（导入前彻底清空）：连墓碑一起删，changes 表归零，像全新库一样重新导入。
-   *    用户明确要求「导入前把旧数据、回收站、墓碑全清掉」，导入走这一支。
+   * 墓碑必须保留：无论是否 purgeAll，都先给需要删除的 id 写 changes.deleted=1，
+   * 再删除 sessions。否则离线设备重连后收不到删除信号，可能把旧会话重新推回服务端。
    */
   clearUserSessions(userId, options = {}) {
     const keep = options.keepIds instanceof Set ? options.keepIds : null
-    const purgeAll = options.purgeAll === true
     return this.#write(() => {
       const rows = this.#stmt('SELECT id, rev, updated_at FROM sessions WHERE user_id = ?').all(userId)
       const files = this.#stmt('SELECT COUNT(*) n FROM app_files WHERE user_id = ?').get(userId).n
@@ -963,13 +1038,12 @@ export class Store {
       )
       for (const row of rows) {
         previous.set(row.id, Number(row.updated_at) || 0)
-        if (purgeAll || (keep && keep.has(row.id))) continue
+        if (keep && keep.has(row.id)) continue
         tomb.run(userId, row.id, Number(row.rev) + 1, row.updated_at, at)
         tombstones += 1
       }
-      // purgeAll 连墓碑一起清；否则只删非墓碑的旧流水
-      if (purgeAll) this.#stmt('DELETE FROM changes WHERE user_id = ?').run(userId)
-      else this.#stmt('DELETE FROM changes WHERE user_id = ? AND deleted = 0').run(userId)
+      // 只删非墓碑旧流水；deleted=1 的墓碑要留给还没同步到删除信号的设备。
+      this.#stmt('DELETE FROM changes WHERE user_id = ? AND deleted = 0').run(userId)
       this.#stmt('DELETE FROM app_file_refs WHERE user_id = ?').run(userId)
       this.#stmt('DELETE FROM app_files WHERE user_id = ?').run(userId)
       this.#stmt('DELETE FROM sessions WHERE user_id = ?').run(userId)
@@ -977,8 +1051,27 @@ export class Store {
     })
   }
 
-  /** 会话重命名 / 置顶（只改元数据，不动 rev 与同步流水） */
-  patchSessionMeta(userId, id, patch) {
+  /**
+   * 只清空文件索引（app_file_refs/app_files），不碰 sessions/changes。
+   * 导入替换需要丢掉旧附件索引，但不能物理删会话或清墓碑——否则离线客户端会把旧会话重新推回来。
+   */
+  clearUserFiles(userId) {
+    return this.#write(() => {
+      const files = this.#stmt('SELECT COUNT(*) n FROM app_files WHERE user_id = ?').get(userId).n
+      this.#stmt('DELETE FROM app_file_refs WHERE user_id = ?').run(userId)
+      this.#stmt('DELETE FROM app_files WHERE user_id = ?').run(userId)
+      return { files }
+    })
+  }
+
+  /**
+   * 会话重命名 / 置顶。
+   * 元数据也是多端状态的一部分：必须 bump rev 并写 changes，否则其他设备永远收不到这次修改。
+   * 不改 updated_at，避免“改个标题”把会话顶到列表最前；置顶本身由 pinned 字段决定顺序。
+   */
+  patchSessionMeta(userId, id, patch, origin = '') {
+    const current = this.getSession(userId, id)
+    if (!current) return 0
     const sets = []
     const args = []
     if (patch && Object.prototype.hasOwnProperty.call(patch, 'title')) {
@@ -990,8 +1083,27 @@ export class Store {
       args.push(patch.pinned ? 1 : 0)
     }
     if (!sets.length) return 0
-    args.push(userId, id)
-    return this.#stmt(`UPDATE sessions SET ${sets.join(', ')} WHERE user_id = ? AND id = ?`).run(...args).changes
+    const nextRev = Number(current.rev || 0) + 1
+    const updatedAt = Number(current.updated_at) || now()
+    return this.#write(() => {
+      const changed = this.#stmt(
+        `UPDATE sessions SET ${sets.join(', ')}, rev = ? WHERE user_id = ? AND id = ?`
+      ).run(...args, nextRev, userId, id).changes
+      if (changed) {
+        this.#stmt(
+          'INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, ?, ?)'
+        ).run(userId, id, nextRev, updatedAt, current.deleted ? 1 : 0, now())
+        this.#emitChange({
+          userId,
+          sessionId: id,
+          rev: nextRev,
+          updatedAt,
+          deleted: Boolean(current.deleted),
+          origin,
+        })
+      }
+      return changed
+    })
   }
 
   /** 仍被 app_files 引用的 sha256 集合；用于安全清理孤儿 blob */
@@ -1000,10 +1112,14 @@ export class Store {
   }
 
   /** 搜索用：按更新时间倒序取会话（含 payload，由调用方解压匹配） */
+  /**
+   * 搜索候选：只取未删除的会话，按更新时间倒序。
+   * 上限由调用方决定（搜索接口按 config.search.maxScan 传），这里只做硬保护。
+   */
   sessionsForSearch(userId, max = 800) {
-    const limit = Math.min(5000, Math.max(1, Number(max) || 800))
+    const limit = Math.min(50000, Math.max(1, Number(max) || 800))
     return this.#stmt(
-      `SELECT id, title, updated_at, payload, encoding, size
+      `SELECT id, title, rev, updated_at, payload, encoding, size
        FROM sessions WHERE user_id = ? AND deleted = 0
        ORDER BY updated_at DESC LIMIT ?`
     ).all(userId, limit)
@@ -1039,7 +1155,8 @@ export class Store {
     this.#write(() => {
       for (const row of rows) {
         this.#stmt('DELETE FROM sessions WHERE user_id = ? AND id = ?').run(row.user_id, row.id)
-        this.#stmt('DELETE FROM changes WHERE user_id = ? AND session_id = ?').run(row.user_id, row.id)
+        // 保留 deleted=1 墓碑；否则超过保留期后，很旧的离线设备可能把会话重新推回服务端。
+        this.#stmt('DELETE FROM changes WHERE user_id = ? AND session_id = ? AND deleted = 0').run(row.user_id, row.id)
       }
     })
     return rows.length

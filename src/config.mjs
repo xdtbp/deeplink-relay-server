@@ -177,6 +177,14 @@ export const config = {
   /** 启用 TLS 后，可另开一个 HTTP 端口做 301 跳转（如 80） */
   httpsRedirectPort: num(process.env.RELAY_HTTPS_REDIRECT_PORT, 0),
 
+  /** 会话搜索：全库扫描 + 抽取文本缓存 */
+  search: {
+    /** 单次最多扫多少条（防止几十万条会话把请求拖死；正常库远小于此值） */
+    maxScan: num(process.env.RELAY_SEARCH_MAX_SCAN, 20000),
+    /** 缓存字符数上限；超出按写入顺序淘汰 */
+    cacheChars: num(process.env.RELAY_SEARCH_CACHE_CHARS, 24_000_000),
+  },
+
   /** 版本更新检查：只读远端元数据，不下载、不替换文件 */
   update: {
     enabled: bool(process.env.RELAY_UPDATE_CHECK, true),

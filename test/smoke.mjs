@@ -252,7 +252,7 @@ const main = async () => {
     return `${r.data.users.length} 个`
   })
 
-  await expect('非管理员不能写上游（RBAC）', async () => {
+  await expect('非管理员不能读写上游（RBAC）', async () => {
     const adminToken = token
     const username = `viewer${String(Date.now()).slice(-8)}`
     const created = await call('/api/v1/users', {
@@ -274,9 +274,9 @@ const main = async () => {
     })
     token = adminToken
     await call(`/api/v1/users/${encodeURIComponent(created.data.user.id)}`, { method: 'DELETE' })
-    assert(read.status === 200, `read status=${read.status}`)
+    assert(read.status === 403, `read status=${read.status}`)
     assert(write.status === 403 && write.data.code === 'forbidden', `write status=${write.status}`)
-    return 'read ok / write 403'
+    return 'read 403 / write 403'
   })
 
   await expect('WebUI 生成令牌', async () => {

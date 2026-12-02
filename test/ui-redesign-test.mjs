@@ -1,4 +1,4 @@
-/** 新版 WebUI 端到端验证：六页导航、< > 折叠、三栏会话、图表 hover、能力开关 */
+/** 新版 WebUI 端到端验证：七页导航、< > 折叠、三栏会话、图表 hover、能力开关 */
 import { writeFileSync, mkdirSync } from 'node:fs'
 
 const DEBUG = process.env.CDP ?? 'http://127.0.0.1:9225'
@@ -87,7 +87,7 @@ await waitFor("!document.getElementById('app').classList.contains('hidden')")
 check('登录进入控制台', true)
 await sleep(900)
 
-check('六个导航项', (await evaluate("document.querySelectorAll('#nav button').length")) === 6)
+check('七个导航项', (await evaluate("document.querySelectorAll('#nav button').length")) === 7)
 check('默认展开显示文字', await evaluate("getComputedStyle(document.querySelector('#nav .label')).display !== 'none'"))
 check('折叠按钮是 <', (await evaluate("document.getElementById('collapser').textContent.trim()")) === '<')
 await shot('ui-dash.png')

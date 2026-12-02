@@ -69,10 +69,14 @@ await check('两段版本号不误报', () => assert.equal(compareVersions('2.7'
 await check('构建元数据被忽略', () => assert.equal(compareVersions('2.7.0+build.5', '2.7.0'), 0))
 
 console.log('\n检查更新（本地清单）')
+const [curMajor, curMinor, curPatch] = config.version.split('.').map(Number)
+const nextVersion = `${curMajor}.${curMinor}.${curPatch + 1}`
+const nextMajorVersion = `${curMajor + 1}.0.0-rc.1`
+manifestBody = { version: nextVersion, url: 'https://example.com/release', notes: '修复若干问题' }
 const newer = await checkForUpdate({ force: true })
-await check('发现新版本 2.7.1', () => {
+await check('发现新版本 ' + nextVersion, () => {
   assert.equal(newer.ok, true)
-  assert.equal(newer.latest, '2.7.1')
+  assert.equal(newer.latest, nextVersion)
   assert.equal(newer.hasUpdate, true)
 })
 await check('发布页与说明被透出', () => {
@@ -84,26 +88,26 @@ await check('缓存命中不重复请求', async () => {
   assert.equal(again.cached, true)
 })
 
-manifestBody = { version: '2.7.0' }
+manifestBody = { version: config.version }
 await check('同版本不算更新', async () => {
   const same = await checkForUpdate({ force: true })
   assert.equal(same.ok, true)
   assert.equal(same.hasUpdate, false)
 })
 
-manifestBody = { version: '2.6.0' }
+manifestBody = { version: '0.0.1' }
 await check('远端更旧不提醒（避免降级提示）', async () => {
   const older = await checkForUpdate({ force: true })
   assert.equal(older.hasUpdate, false)
 })
 
-manifestBody = { version: '2.7.0-rc.1' }
+manifestBody = { version: config.version + '-rc.1' }
 await check('远端预发布低于本地正式版时不提醒', async () => {
   const rc = await checkForUpdate({ force: true })
   assert.equal(rc.hasUpdate, false)
 })
 
-manifestBody = { version: '3.0.0-rc.1' }
+manifestBody = { version: nextMajorVersion }
 await check('远端更高的大版本预发布会提醒', async () => {
   const rc = await checkForUpdate({ force: true })
   assert.equal(rc.hasUpdate, true)

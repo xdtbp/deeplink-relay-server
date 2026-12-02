@@ -81,6 +81,7 @@ class StreamBuffer {
       userId: stream.userId,
       count: stream.frames.length,
       firstId: stream.frames[0]?.id ?? 1,
+      lastId: stream.frames[stream.frames.length - 1]?.id ?? 0,
       status: stream.status,
       errorCode: stream.errorCode,
       finishReason: stream.finishReason,

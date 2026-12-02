@@ -259,6 +259,9 @@ export const cancelLogin = (loginId) => {
 export const importAccount = async (store, userId, { name, token }) => {
   const value = String(token ?? '').trim()
   if (!value) throw new HttpError(400, 'invalid_request', '缺少令牌')
+  if (/^sk-/i.test(value)) {
+    throw new HttpError(400, 'invalid_request', '这是 API Key，不是 DSH 登录令牌；请通过「API 接入」添加')
+  }
   if (store.countDsh(userId) >= config.limits.dshAccounts) {
     throw new HttpError(400, 'dsh_limit', `最多只能绑定 ${config.limits.dshAccounts} 个账号`)
   }

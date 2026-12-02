@@ -348,10 +348,19 @@ const attachTail = async (req, res, { streamId, userId, cursor, meta, headersSen
     })
     res.flushHeaders?.()
   }
+  const initialState = streamBuffer.getState(streamId, userId)
+  const truncated = Boolean(initialState && cursor < initialState.firstId - 1)
   if (!headersSent) {
     res.write(encodeFrame({
       event: 'relay_meta',
-      data: JSON.stringify({ requestId: streamId, cursor, resumed: cursor > 0, ...meta }),
+      data: JSON.stringify({
+        requestId: streamId,
+        cursor,
+        resumed: cursor > 0,
+        firstId: initialState?.firstId ?? 1,
+        truncated,
+        ...meta,
+      }),
     }))
   }
 
@@ -381,7 +390,7 @@ const attachTail = async (req, res, { streamId, userId, cursor, meta, headersSen
         }
       }
       if (aborted) break
-      if (next >= state.count && state.status !== 'inflight') {
+      if (next >= state.lastId && state.status !== 'inflight') {
         res.write(encodeFrame({
           event: 'relay_end',
           data: JSON.stringify({
@@ -426,6 +435,21 @@ export async function handleProxy(req, res, url, auth, store, deps) {
       return attachTail(req, res, { streamId, userId: auth.user.id, cursor, meta: { resumed: true } })
     }
     return fail(req, res, 410, 'stream_expired', '续推会话已过期，请重新发起请求')
+  }
+
+  // 同一个 streamId 只允许存在一个生产者：客户端没带 Last-Event-ID 又重复发起时，
+  // 直接接到已有缓冲上，而不是再打一向上游把两路帧写进同一个流。
+  if (resumable) {
+    const existing = streamBuffer.getState(streamId, auth.user.id)
+    if (existing) {
+      log.info('proxy.stream_reused', { user: auth.user.id, streamId, status: existing.status })
+      return attachTail(req, res, {
+        streamId,
+        userId: auth.user.id,
+        cursor: 0,
+        meta: { resumed: false, duplicate: true },
+      })
+    }
   }
 
   const upstreamRow = resolveUpstream(req, store)
@@ -515,6 +539,20 @@ export async function handleProxy(req, res, url, auth, store, deps) {
     return
   }
 
+  // 通过所有校验后再占住 streamId；若校验与上游请求之间有人抢了同一个 id，
+  // 就接已有流，绝不再发第二路上游请求。
+  if (resumable) {
+    const created = streamBuffer.create(streamId, auth.user.id)
+    if (created.existing) {
+      return attachTail(req, res, {
+        streamId,
+        userId: auth.user.id,
+        cursor: 0,
+        meta: { resumed: false, duplicate: true },
+      })
+    }
+  }
+
   const attemptFetch = () =>
     fetch(target, {
       method: req.method,
@@ -540,6 +578,7 @@ export async function handleProxy(req, res, url, auth, store, deps) {
     } catch (error) {
       clearTimeout(headerTimer)
       if (isRetryableUpstreamError(error)) breaker.recordFailure(error)
+      if (resumable) streamBuffer.finish(streamId, 'error', { errorCode: 'upstream_error' })
       const aborted = controller.signal.aborted
       const message = aborted ? '上游连接超时或已取消' : `上游请求失败：${error.message}`
       log.warn('proxy.error', { user: auth.user.id, path, profile: upstreamRow.name, message })
@@ -554,6 +593,11 @@ export async function handleProxy(req, res, url, auth, store, deps) {
   const responseHeaders = pickResponseHeaders(upstream)
   const contentType = String(upstream.headers.get('content-type') ?? '')
   const isStream = contentType.includes('text/event-stream')
+  const upstreamOk = upstream.status >= 200 && upstream.status < 300
+  // 前面已为 resumable 请求占了坑；这里确定不会进入续推时要把坑填成 error，避免留下 inflight 孤儿。
+  if (resumable && (!isStream || !upstreamOk)) {
+    streamBuffer.finish(streamId, 'error', { errorCode: upstreamOk ? 'not_stream' : `http_${upstream.status}` })
+  }
 
   if (isStream) {
     responseHeaders['cache-control'] = 'no-cache, no-transform'
@@ -641,8 +685,9 @@ export async function handleProxy(req, res, url, auth, store, deps) {
   }
 
   // 可续推流：生产者独立把上游帧写入缓冲；浏览器断开不影响生产，重连按游标接回。
-  if (resumable && isStream) {
-    streamBuffer.create(streamId, auth.user.id)
+  // 只有上游确实成功且是 SSE 才进入续推；上游 4xx/5xx 即使错用了 event-stream，
+  // 也要按真实状态码透传给客户端，不能包一层 200 让调用方误以为成功。
+  if (resumable && isStream && upstreamOk) {
     // 先写 200 + SSE 头给首次请求（后续由 attachTail 负责）
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',

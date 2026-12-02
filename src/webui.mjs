@@ -281,10 +281,18 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     border-radius:6px;font-size:11px;font-weight:650;background:var(--brand-soft);color:var(--brand)}
   .up-main{flex:1;min-width:0}
   .up-name{font-size:13px;font-weight:600;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .up-ico{width:26px;height:26px;flex:none;border-radius:8px;display:flex;align-items:center;justify-content:center;
+    background:var(--card-2);color:var(--muted)}
+  .up-ico svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+  .up-ico.api{background:var(--brand-soft);color:var(--brand)}
+  .up-ico.dsh{background:color-mix(in srgb,var(--ok) 12%,transparent);color:var(--ok)}
+  .up-ico.low{background:color-mix(in srgb,var(--danger) 12%,transparent);color:var(--danger)}
   .up-meta{font-size:11px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;
     white-space:nowrap}
+  .up-balance{font-variant-numeric:tabular-nums}
   .up-acts{display:flex;gap:4px;flex:none;align-items:center}
-  .up-acts button{padding:3px 8px;font-size:11px;min-width:26px}
+  .up-acts button{padding:3px 8px;font-size:11px;min-width:26px;display:inline-flex;align-items:center;gap:4px}
+  .up-acts button svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
   .up-acts button:disabled{opacity:.35;cursor:not-allowed}
   .up-thresh{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);flex:none}
   .up-thresh input{width:62px;height:26px;font-size:11.5px;padding:0 6px}
@@ -451,7 +459,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   .msg .think summary svg{width:11px;height:11px;stroke:currentColor;fill:none;stroke-width:2;
     stroke-linecap:round;stroke-linejoin:round;transition:transform .16s ease}
   .msg .think[open] summary svg{transform:rotate(90deg)}
-  .msg .think .body{padding:0 10px 9px;font:11.5px/1.6 ui-monospace,Menlo,Consolas,monospace;
+  .msg .think .think-body{padding:0 10px 9px;font:11.5px/1.6 ui-monospace,Menlo,Consolas,monospace;
     color:var(--muted);white-space:pre-wrap;max-height:240px;overflow:auto}
   .msg .files{display:flex;flex-wrap:wrap;gap:7px;margin-top:8px;align-items:flex-start}
   .msg .thumb{max-width:180px;max-height:180px;border-radius:10px;border:1px solid var(--border);
@@ -518,6 +526,248 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     /* 搜索框保留，只收窄：隐藏后用户完全没法筛会话 */
     .search{max-width:150px}
     .logo .brand i{display:none}
+  }
+
+  /* === 简洁 redesign：少装饰、强层级、单强调色 ===
+     目标：保留全部功能与 DOM 钩子，只重做视觉层级；
+     浅色用纸面白 + 细边，深色用低对比灰黑，强调色只用于当前态与关键操作。 */
+  :root{
+    --bg:#f6f7f9;
+    --card:#ffffff;
+    --card-2:#f1f3f5;
+    --border:#e3e6ea;
+    --border-strong:#c9ced6;
+    --text:#17181c;
+    --muted:#626873;
+    --muted-2:#8a909b;
+    --brand:#2563eb;
+    --brand-hover:#1d4ed8;
+    --brand-soft:rgba(37,99,235,.10);
+    --brand-line:rgba(37,99,235,.30);
+    --danger:#dc2626;
+    --ok:#16a34a;
+    --warn:#d97706;
+    --radius:10px;
+    --radius-sm:8px;
+    --radius-xs:6px;
+    --shadow:none;
+    --shadow-pop:0 14px 34px rgba(15,23,42,.13);
+    --tok-kw:#7c3aed; --tok-str:#15803d; --tok-num:#b45309; --tok-com:#8a909b; --tok-fn:#1d4ed8;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{
+      --bg:#0c0d10;
+      --card:#111318;
+      --card-2:#181b21;
+      --border:#262b34;
+      --border-strong:#3a414d;
+      --text:#f3f4f6;
+      --muted:#9aa0aa;
+      --muted-2:#6d7480;
+      --brand:#60a5fa;
+      --brand-hover:#3b82f6;
+      --brand-soft:rgba(96,165,250,.13);
+      --brand-line:rgba(96,165,250,.38);
+      --danger:#f87171;
+      --ok:#4ade80;
+      --warn:#fbbf24;
+      --shadow:none;
+      --shadow-pop:0 16px 40px rgba(0,0,0,.46);
+      --tok-kw:#c084fc; --tok-str:#86efac; --tok-num:#fbbf24; --tok-com:#6d7480; --tok-fn:#93c5fd;
+    }
+  }
+  html,body{height:100%;overflow:hidden}
+  body{background:var(--bg);color:var(--text);
+    font:13px/1.6 system-ui,-apple-system,"Segoe UI","Inter","PingFang SC","Microsoft YaHei",sans-serif;
+    letter-spacing:0;-webkit-font-smoothing:antialiased}
+  a{color:var(--brand)}
+  .topbar{height:54px;padding:0 18px;gap:14px;background:var(--card);border-bottom:1px solid var(--border)}
+  .logo{font-size:14px;font-weight:650;letter-spacing:-.01em}
+  .logo .brand b{font-size:14px;letter-spacing:-.01em}
+  .search{max-width:320px}
+  .search input{height:32px;background:var(--card-2);border-color:transparent;border-radius:7px}
+  .search input:focus{background:var(--card);border-color:var(--brand);outline:2px solid var(--brand-line)}
+  .chip{height:24px;padding:0 9px;border-radius:6px;background:var(--card-2);border-color:var(--border);
+    color:var(--muted);font-size:11px;font-weight:600}
+  .chip.ok{background:color-mix(in srgb,var(--ok) 13%,transparent);color:var(--ok);border-color:transparent}
+  .chip.warn{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn);border-color:transparent}
+  .who{font-size:12px;color:var(--muted)}
+  .avatar{width:26px;height:26px;background:var(--brand-soft);color:var(--brand);font-size:11px}
+
+  .side{width:208px;background:var(--card);border-right:1px solid var(--border)}
+  .side.collapsed{width:56px}
+  .nav{padding:10px 8px;gap:2px}
+  .nav button{height:34px;padding:0 10px;border-radius:7px;color:var(--muted);font-size:13px;font-weight:500}
+  .nav button:hover{background:var(--card-2);color:var(--text)}
+  .nav button:active{transform:none}
+  .nav button.on{background:var(--brand-soft);color:var(--brand);font-weight:650;
+    box-shadow:inset 2px 0 0 var(--brand)}
+  .nav button.on svg{transform:none}
+  .nav svg{width:16px;height:16px;stroke-width:1.8}
+  .collapser{height:40px;border-top:1px solid var(--border);color:var(--muted);font-size:12px}
+  .collapser:hover{background:var(--card-2);color:var(--text)}
+
+  .page{padding:24px 28px 48px}
+  .page-head{margin-bottom:18px}
+  .page-head h1{font-size:21px;font-weight:650;letter-spacing:-.02em}
+  .page-head .sub{font-size:12.5px;color:var(--muted)}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);
+    box-shadow:none;padding:18px;margin-bottom:14px;transition:border-color .15s ease}
+  .card:hover{border-color:var(--border-strong);box-shadow:none}
+  h2{font-size:12px;color:var(--muted);font-weight:650;letter-spacing:.03em}
+  .card-head{margin-bottom:12px}
+
+  .stat-row{grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:14px}
+  .stat-card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);
+    box-shadow:none;padding:15px 16px;gap:12px;transition:border-color .15s ease}
+  .stat-card:hover{transform:none;border-color:var(--border-strong)}
+  .stat-ico{width:34px;height:34px;border-radius:8px;background:var(--card-2);color:var(--brand)}
+  .stat-card .k{font-size:12px;color:var(--muted)}
+  .stat-card .v{font-size:24px;font-weight:650;letter-spacing:-.03em}
+  .stat-card .d{font-size:11px;color:var(--muted-2)}
+  .grid{gap:12px}
+  .settings-grid{grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px 16px}
+  .set-item{padding:10px 0;border-bottom:1px solid var(--border)}
+  .set-item label{font-size:12.5px;color:var(--text)}
+  .set-item .hint{font-size:11px}
+
+  .seg,.svc-metrics{background:var(--card-2);border:1px solid var(--border);border-radius:8px;padding:2px}
+  .seg button,.svc-metrics button{height:26px;border-radius:6px;color:var(--muted);font-size:12px;font-weight:500}
+  .seg button:hover,.svc-metrics button:hover{color:var(--text);background:transparent}
+  .seg button.on,.svc-metrics button.on{background:var(--card);color:var(--text);font-weight:600;
+    box-shadow:0 1px 2px rgba(15,23,42,.08)}
+
+  button{height:34px;padding:0 13px;border-radius:7px;background:var(--brand);color:#fff;
+    font-size:12.5px;font-weight:550;transition:background .15s ease,border-color .15s ease,color .15s ease}
+  button:hover{background:var(--brand-hover)}
+  button.ghost{background:var(--card);border-color:var(--border);color:var(--text)}
+  button.ghost:hover{background:var(--card-2);border-color:var(--border-strong)}
+  button.danger{background:var(--card);border-color:color-mix(in srgb,var(--danger) 30%,var(--border));color:var(--danger)}
+  button.danger:hover{background:color-mix(in srgb,var(--danger) 8%,transparent);border-color:var(--danger)}
+  button.small{height:28px;padding:0 9px;border-radius:6px;font-size:11.5px}
+  input,select{height:34px;border-radius:7px;border-color:var(--border);background:var(--card);
+    color:var(--text);font-size:12.5px}
+  input:focus,select:focus{border-color:var(--brand);outline:2px solid var(--brand-line)}
+
+  .list{gap:6px}
+  .item{padding:10px 12px;border-radius:8px;background:var(--card);border-color:var(--border)}
+  .item:hover{background:var(--card-2);border-color:var(--border-strong)}
+  .item .name{font-size:12.5px;font-weight:550}
+  .meta{font-size:11px;color:var(--muted)}
+  .pill{border-radius:5px;background:var(--card-2);color:var(--muted);font-weight:650}
+  .pill.ok{background:color-mix(in srgb,var(--ok) 13%,transparent);color:var(--ok)}
+  .pill.bad{background:color-mix(in srgb,var(--danger) 13%,transparent);color:var(--danger)}
+  .pill.warn{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn)}
+  .empty{padding:18px 0;color:var(--muted);font-size:12px}
+  .hint{font-size:11.5px;color:var(--muted);line-height:1.65}
+  .code{background:var(--card-2);border-color:var(--border);border-radius:7px}
+
+  .tabs{border-bottom:1px solid var(--border);margin-bottom:18px}
+  .tabs button{height:34px;font-size:12.5px;color:var(--muted)}
+  .tabs button:hover{color:var(--text);background:transparent}
+  .tabs button.on{color:var(--brand);border-bottom-color:var(--brand);font-weight:650}
+
+  .chart-box svg text{font-size:10px}
+  .tip{background:var(--card);border-color:var(--border-strong);border-radius:7px;box-shadow:var(--shadow-pop);
+    font-size:11px;color:var(--text)}
+  .svc-grid{grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+  .svc-card{border-radius:var(--radius);box-shadow:none;padding:14px 15px}
+  .svc-card:hover{border-color:var(--border-strong)}
+  .svc-name{font-size:12.5px}
+  .svc-total{font-size:15px}
+
+  .chats{background:var(--card)}
+  .chat-list{width:var(--chat-pane-width,300px);background:var(--card);border-right:1px solid var(--border)}
+  .chat-list-head{padding:10px 12px;border-bottom:1px solid var(--border)}
+  .chat-search{padding:10px 12px;border-bottom:1px solid var(--border)}
+  .chat-search input{background:var(--card-2);border-color:transparent;border-radius:7px}
+  .chat-search input:focus{background:var(--card);border-color:var(--brand);outline:2px solid var(--brand-line)}
+  .chat-items{padding:8px}
+  .chat-item{border-radius:8px;padding:9px 10px;margin-bottom:2px;border-color:transparent}
+  .chat-item:hover{background:var(--card-2)}
+  .chat-item.on{background:var(--brand-soft);border-color:transparent}
+  .chat-item .t{font-size:12.5px;font-weight:550}
+  .chat-item .m{font-size:10.5px;color:var(--muted)}
+  .chat-time-sep{font-size:10px;color:var(--muted-2)}
+  .pane-resizer{width:5px;margin-left:-2px}
+  .chat-detail-head{padding:10px 16px;border-bottom:1px solid var(--border);background:var(--card)}
+  .chat-msgs{padding:24px 30px 44px;gap:20px}
+  .msg{font-size:13.5px;line-height:1.75}
+  .msg.user .text{background:var(--brand);color:#fff;border-radius:18px 18px 4px 18px;padding:10px 15px}
+  .msg.assistant .text{background:transparent;border:0;border-radius:0;padding:0;max-width:min(780px,100%)}
+  .msg .think{background:var(--card-2);border-color:var(--border);border-radius:8px}
+  .msg .md-code{background:var(--card-2);border-color:var(--border);border-radius:8px}
+  .msg .md-code-bar{border-bottom-color:var(--border)}
+  .msg .thumb{border-radius:8px;box-shadow:none}
+  .msg .thumb:hover{transform:none;box-shadow:none}
+  .msg .file{border-radius:6px}
+  .msg .tool-search{border-color:var(--border);background:var(--card)}
+  .msg .tool-search-list .sr{background:var(--card);border-color:var(--border)}
+  .msg .tool-search-list .sr:hover{background:var(--card-2);border-color:var(--border-strong)}
+  .detail-empty{color:var(--muted)}
+  .detail-empty .t{color:var(--text);font-weight:600}
+
+  .storage-flex{gap:20px}
+  .donut-center .dc-v{font-size:15px}
+  .donut-center .dc-k{font-size:10px;color:var(--muted)}
+  .maint-item{border-radius:8px;background:var(--card);padding:12px 13px}
+  .maint-item:hover{background:var(--card-2);border-color:var(--border-strong)}
+  .up-row{border-radius:8px;background:var(--card)}
+  .up-row:hover{border-color:var(--border-strong)}
+  .up-rank{border-radius:6px;background:var(--card-2);color:var(--brand)}
+  .chat-menu{background:var(--card);border-color:var(--border-strong);box-shadow:var(--shadow-pop);border-radius:9px}
+  .chat-menu button:hover{background:var(--card-2)}
+  .chat-menu button.danger:hover{background:color-mix(in srgb,var(--danger) 9%,transparent)}
+  .multi-bar{background:var(--card-2);border-bottom-color:var(--border)}
+  .import-bar{background:var(--card-2);border-bottom-color:var(--border)}
+  .import-track{background:color-mix(in srgb,var(--brand) 14%,transparent)}
+  dialog{border:1px solid var(--border);border-radius:12px;background:var(--card);color:var(--text);
+    box-shadow:var(--shadow-pop);padding:0}
+  dialog::backdrop{background:rgba(15,23,42,.32)}
+  .toast{background:var(--text);color:var(--bg);border:0;border-radius:8px;box-shadow:var(--shadow-pop);
+    font-size:12.5px}
+  .login{background:var(--bg)}
+  .login .card{max-width:360px;padding:28px;box-shadow:none}
+  .login h1{font-size:20px;letter-spacing:-.02em}
+  .danger-zone{border-color:color-mix(in srgb,var(--danger) 30%,var(--border))}
+
+  @media (prefers-reduced-motion:reduce){
+    .main>section,.tab-panel,.chat-item.fresh,.chat-items.switching,.multi-bar,.chat-menu{animation:none!important}
+    .side,.nav button,.card,.stat-card,.chat-item,.donut circle{transition:none!important}
+  }
+  @media (max-width:900px){
+    .side{width:56px}
+    .side .label{display:none}
+    .topbar{padding:0 12px}
+    .page{padding:18px 14px 36px}
+    .chat-list{width:220px}
+    .search{display:none}
+    .logo .brand i{display:none}
+  }
+
+  /* === 对话渲染修正：统一阅读栏宽，思考不分栏，公式可横向滚动 === */
+  .chat-msgs{align-items:flex-start;padding:26px 28px 56px;gap:24px;scroll-padding-bottom:28px}
+  .msg{max-width:min(840px,100%)}
+  .msg.user{align-self:flex-end}
+  .msg.assistant{align-self:flex-start;width:min(840px,100%);max-width:100%}
+  .msg.assistant .text{width:100%;max-width:100%}
+  .msg .think{width:100%;max-width:100%;margin:0 0 10px;background:transparent;
+    border:1px dashed var(--border-strong);border-radius:10px}
+  .msg .think summary{padding:7px 11px;font-size:11.5px;color:var(--muted)}
+  .msg .think .think-body{padding:2px 12px 12px;font-size:12.5px;line-height:1.7;font-family:inherit;
+    color:var(--muted);white-space:normal;max-height:340px;overflow:auto}
+  .msg .think .think-body .md-p{margin:0 0 8px;color:var(--muted)}
+  .msg .think .think-body .md-p:last-child{margin-bottom:0}
+  .msg .think .think-body .md-h{color:var(--muted);margin:10px 0 6px}
+  .msg .think .think-body .md-code{background:color-mix(in srgb,var(--text) 4%,transparent)}
+  .msg .think .think-body .md-inline-code{background:color-mix(in srgb,var(--text) 8%,transparent)}
+  .math-block{margin:12px 0;overflow-x:auto;overflow-y:hidden;text-align:center;padding:4px 0}
+  .katex-display{margin:0;overflow-x:auto;overflow-y:hidden;padding-bottom:2px}
+  .msg .md-code,.msg .md-table{max-width:100%}
+  @media (max-width:900px){
+    .chat-msgs{padding:18px 14px 42px;gap:18px}
+    .msg,.msg.assistant{width:100%;max-width:100%}
+    .msg.user .text{max-width:92%}
   }
 </style>
 </head>
@@ -638,6 +888,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                 <button data-trash="1">回收站</button>
               </div>
               <div class="spacer" style="flex:1"></div>
+              <button id="clearTrashBtn" class="danger small hidden" style="margin-right:8px">清空</button>
               <span class="meta" id="chatCount"></span>
             </div>
             <div class="chat-search"><input id="chatSearch" placeholder="搜索会话标题…" /></div>
@@ -754,7 +1005,6 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
               <!-- 清空类操作统一收到「数据维护 → 危险操作」，此处只保留导入 -->
               <input type="hidden" id="clearConfirm" value="" />
               <button id="clearChatsBtn" class="hidden"></button>
-              <button id="clearTrashBtn" class="hidden"></button>
             </div>
           </div>
 
@@ -993,6 +1243,22 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       (title ? '<div class="t">' + esc(title) + '</div>' : '') +
       (desc ? '<div class="d">' + esc(desc) + '</div>' : '') +
       '</div>'
+  }
+  /** UI 图标：只用于按钮/状态标识，静态字符串，不拼接用户输入 */
+  var uiIcon = function (name) {
+    var paths = {
+      api: '<path d="M14 3v5h5"/><path d="M14 3l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7z"/><path d="M9 13h6M9 17h4"/>',
+      dsh: '<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+      wallet: '<path d="M3 7a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/><path d="M16 12h4v4h-4a2 2 0 0 1 0-4z"/>',
+      refresh: '<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/>',
+      up: '<path d="M12 19V5"/><path d="M5 12l7-7 7 7"/>',
+      down: '<path d="M12 5v14"/><path d="M19 12l-7 7-7-7"/>',
+      edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>',
+      trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',
+      test: '<path d="M9 3h6"/><path d="M10 3v6L4.5 19a2 2 0 0 0 1.8 3h11.4a2 2 0 0 0 1.8-3L14 9V3"/><path d="M7 15h10"/>',
+      warn: '<path d="M12 3l10 18H2L12 3z"/><path d="M12 9v5"/><path d="M12 18h.01"/>',
+    }
+    return '<svg viewBox="0 0 24 24" aria-hidden="true">' + (paths[name] || paths.api) + '</svg>'
   }
   var toast = function (msg) {
     var el = $('toast')
@@ -1460,9 +1726,11 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     setText('pRole', state.user.isAdmin ? '管理员' : '普通账号')
     setText('pVersion', 'v' + state.version)
     var defaultDsh = state.dshAccounts.find(function (a) { return a.isDefault && a.status === 'ok' })
-    setText('envText', state.envUpstream.hasKey
-      ? '环境变量已配置 Key'
-      : defaultDsh ? ('未配置 Key，将使用 DSH 账号「' + defaultDsh.name + '」') : '未配置 Key')
+    setText('envText', !state.envUpstream
+      ? '上游由管理员统一配置'
+      : state.envUpstream.hasKey
+        ? '环境变量已配置 Key'
+        : defaultDsh ? ('未配置 Key，将使用 DSH 账号「' + defaultDsh.name + '」') : '未配置 Key')
     setText('dshHint', '授权回调：' + (state.dshRedirectUri || '-'))
     $('relayName').value = state.name || ''
     var isAdmin = state.user.isAdmin
@@ -1532,11 +1800,21 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     upAllCache.forEach(function (u, index) {
       var row = document.createElement('div')
       row.className = 'up-row' + (u.enabled ? '' : ' off')
+      var hasBalance = u.balance !== undefined && u.balance !== null && Number.isFinite(Number(u.balance))
+      var balance = hasBalance ? Number(u.balance) : null
+      var minBalance = Number(u.minBalance || 0)
+      var low = hasBalance && minBalance > 0 && balance < minBalance
 
       var rank = document.createElement('div')
       rank.className = 'up-rank'
       rank.textContent = String(index + 1)
       row.appendChild(rank)
+
+      var ico = document.createElement('div')
+      ico.className = 'up-ico ' + (u.source === 'dsh' ? 'dsh' : 'api') + (low ? ' low' : '')
+      ico.innerHTML = uiIcon(low ? 'warn' : (u.source === 'dsh' ? 'dsh' : 'api'))
+      ico.title = low ? '余额低于阈值' : (u.source === 'dsh' ? 'DSH 账号' : 'API 上游')
+      row.appendChild(ico)
 
       var main = document.createElement('div')
       main.className = 'up-main'
@@ -1553,6 +1831,24 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         off.textContent = '停用'
         name.appendChild(off)
       }
+      if (low) {
+        var lowPill = document.createElement('span')
+        lowPill.className = 'pill bad'
+        lowPill.textContent = '余额不足'
+        name.appendChild(lowPill)
+      } else if (hasBalance) {
+        var okPill = document.createElement('span')
+        okPill.className = 'pill ok'
+        okPill.textContent = '余额正常'
+        name.appendChild(okPill)
+      }
+      if (u.balanceError) {
+        var errPill = document.createElement('span')
+        errPill.className = 'pill warn'
+        errPill.textContent = '余额查询失败'
+        errPill.title = u.balanceError
+        name.appendChild(errPill)
+      }
       main.appendChild(name)
 
       var meta = document.createElement('div')
@@ -1561,46 +1857,56 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       if (u.source === 'api' && u.baseUrl) bits.push(u.baseUrl)
       if (u.source === 'dsh') bits.push('状态 ' + (u.status || 'unknown'))
       bits.push('优先级 ' + u.priority)
-      if (u.minBalance > 0) bits.push('余额阈值 ' + u.minBalance)
+      if (minBalance > 0) bits.push('阈值 ' + minBalance)
+      if (hasBalance) {
+        bits.push('余额 ' + (u.balanceCurrency ? u.balanceCurrency + ' ' : '') + balance)
+        if (u.balanceCheckedAt) bits.push('查于 ' + clock(u.balanceCheckedAt))
+      } else if (u.source === 'api') {
+        bits.push(u.balanceError ? '余额查询失败' : '余额未查询')
+      }
+      if (u.source === 'dsh' && u.wallets && u.wallets.length > 1) bits.push('钱包 ' + u.wallets.length + ' 项')
       meta.textContent = bits.join(' · ')
       main.appendChild(meta)
       row.appendChild(main)
 
-      // 余额阈值（仅 DSH 有余额概念，API 上游隐藏）
-      if (u.source === 'dsh') {
-        var th = document.createElement('label')
-        th.className = 'up-thresh'
-        th.appendChild(document.createTextNode('阈值'))
-        var inp = document.createElement('input')
-        inp.type = 'number'
-        inp.min = '0'
-        inp.step = '0.01'
-        inp.value = String(u.minBalance || 0)
-        inp.title = '余额低于该值时跳过此账号'
-        inp.onchange = function () {
-          patchUp(u, { minBalance: Number(inp.value) || 0 })
-        }
-        th.appendChild(inp)
-        row.appendChild(th)
+      // 余额阈值：DSH 实时可查；API 上游用「刷新」后的缓存余额判断
+      var th = document.createElement('label')
+      th.className = 'up-thresh'
+      th.appendChild(document.createTextNode('阈值'))
+      var inp = document.createElement('input')
+      inp.type = 'number'
+      inp.min = '0'
+      inp.step = '0.01'
+      inp.value = String(minBalance || 0)
+      inp.title = u.source === 'dsh' ? '余额低于该值时跳过此账号' : '余额低于该值时跳过此 API（先点刷新写入余额缓存）'
+      inp.onchange = function () {
+        patchUp(u, { minBalance: Number(inp.value) || 0 })
       }
+      th.appendChild(inp)
+      row.appendChild(th)
 
       var acts = document.createElement('div')
       acts.className = 'up-acts'
       var up = document.createElement('button')
       up.className = 'ghost small'
-      up.textContent = '上移'
+      up.innerHTML = uiIcon('up') + '<span>上移</span>'
       up.title = '提高优先级'
       up.disabled = index === 0
       up.onclick = function () { moveUp(index) }
       var down = document.createElement('button')
       down.className = 'ghost small'
-      down.textContent = '下移'
+      down.innerHTML = uiIcon('down') + '<span>下移</span>'
       down.title = '降低优先级'
       down.disabled = index === upAllCache.length - 1
       down.onclick = function () { moveDown(index) }
+      var refresh = document.createElement('button')
+      refresh.className = 'ghost small'
+      refresh.innerHTML = uiIcon('refresh') + '<span>余额</span>'
+      refresh.title = u.source === 'dsh' ? '刷新 DSH 资料与余额' : '查询 API Key 余额并写入缓存'
+      refresh.onclick = function () { refreshUp(u) }
       var rename = document.createElement('button')
       rename.className = 'ghost small'
-      rename.textContent = '改名'
+      rename.innerHTML = uiIcon('edit') + '<span>改名</span>'
       rename.onclick = function () {
         var next = prompt('新的名称', u.name || '')
         if (next === null || !next.trim()) return
@@ -1608,9 +1914,17 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       }
       var del = document.createElement('button')
       del.className = 'ghost small'
-      del.textContent = '删除'
+      del.innerHTML = uiIcon('trash') + '<span>删除</span>'
       del.onclick = function () { removeUp(u) }
-      acts.appendChild(up); acts.appendChild(down)
+      acts.appendChild(up); acts.appendChild(down); acts.appendChild(refresh)
+      if (u.source === 'api') {
+        var test = document.createElement('button')
+        test.className = 'ghost small'
+        test.innerHTML = uiIcon('test') + '<span>检测</span>'
+        test.title = '请求 /models 检测连通性与 Key'
+        test.onclick = function () { testUp(u) }
+        acts.appendChild(test)
+      }
       acts.appendChild(rename); acts.appendChild(del)
       row.appendChild(acts)
 
@@ -1679,6 +1993,30 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     } catch (e) { toast(e.message) }
   }
 
+  var refreshUp = async function (u) {
+    try {
+      if (u.source === 'dsh') {
+        await api('/api/v1/dsh/accounts/' + encodeURIComponent(u.id) + '/refresh', { method: 'POST', body: '{}' })
+      } else {
+        await api('/api/v1/upstreams/' + encodeURIComponent(u.id) + '/balance', { method: 'POST', body: '{}' })
+      }
+      toast('余额已刷新')
+      await loadUpAll()
+      renderDsh(); renderUpstreams()
+    } catch (e) {
+      toast(e.message)
+      await loadUpAll()
+    }
+  }
+
+  var testUp = async function (u) {
+    if (u.source !== 'api') return
+    try {
+      var r = await api('/api/v1/upstreams/' + encodeURIComponent(u.id) + '/test', { method: 'POST', body: '{}' })
+      toast((r.ok ? '连通正常' : '连通失败') + ' · HTTP ' + r.status + ' · ' + fmtMs(r.ms) + (r.hint ? ' · ' + r.hint : ''))
+    } catch (e) { toast(e.message) }
+  }
+
   ;(function () {
     var tabs = $('upTabs')
     if (!tabs) return
@@ -1694,7 +2032,9 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     if (!list) return
     list.innerHTML = ''
     if (!state.upstreams.length) {
-      list.innerHTML = '<div class="empty">还没有配置上游，当前使用环境变量中的 ' + esc(state.envUpstream.baseUrl) + '</div>'
+      list.innerHTML = '<div class="empty">' + (state.envUpstream
+        ? '还没有配置上游，当前使用环境变量中的 ' + esc(state.envUpstream.baseUrl)
+        : '上游由管理员统一配置') + '</div>'
       return
     }
     state.upstreams.forEach(function (u) {
@@ -2354,14 +2694,56 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   var appendInline = function (box, text) {
     var src = String(text || '')
     var pos = 0
+    var BS = String.fromCharCode(92)
+    var isSpace = function (ch) {
+      return ch === ' ' || ch === String.fromCharCode(9) || ch === String.fromCharCode(10) || ch === String.fromCharCode(13)
+    }
     var pushText = function (t) {
       if (t) box.appendChild(document.createTextNode(t))
+    }
+    // 找闭合标记；以反斜杠开头的闭合符（如 \)）若紧邻反斜杠则视为转义，继续找下一个
+    var findUnescaped = function (needle, from) {
+      var at = src.indexOf(needle, from)
+      while (at > 0 && src[at - 1] === BS) at = src.indexOf(needle, at + 1)
+      return at
+    }
+    // 支持 $...$、$$...$$、\(...\)、\[...\]；$ 用空白/后续字母数字规则避开金额误判
+    var mathAt = function (at) {
+      // 转义美元符 \$ 不当公式分隔符
+      if (src[at] === '$' && at > 0 && src[at - 1] === BS) return null
+      var open = null
+      var close = null
+      var display = false
+      var contentFrom = at
+      if (src.startsWith(BS + '(', at)) { open = BS + '('; close = BS + ')'; contentFrom = at + 2 }
+      else if (src.startsWith(BS + '[', at)) { open = BS + '['; close = BS + ']'; contentFrom = at + 2; display = true }
+      else if (src.startsWith('$$', at)) { open = '$$'; close = '$$'; contentFrom = at + 2; display = true }
+      else if (src[at] === '$') {
+        var first = src[at + 1]
+        if (!first || isSpace(first) || first === '$') return null
+        open = '$'; close = '$'; contentFrom = at + 1
+      } else return null
+      var end = findUnescaped(close, contentFrom)
+      while (open === '$' && end > contentFrom) {
+        var before = src[end - 1]
+        var after = src[end + 1]
+        if (isSpace(before) || (after && /[0-9A-Za-z]/.test(after))) {
+          end = findUnescaped(close, end + 1)
+          continue
+        }
+        break
+      }
+      if (end < 0 || end === contentFrom) return null
+      return { tex: src.slice(contentFrom, end), display: display, end: end + close.length }
     }
     while (pos < src.length) {
       // 找最近的一个行内标记
       var marks = [
         { ch: '\\u0060', kind: 'code' },
         { ch: '**', kind: 'strong' },
+        { ch: BS + '(', kind: 'math' },
+        { ch: BS + '[', kind: 'math' },
+        { ch: '$$', kind: 'math' },
         { ch: '$', kind: 'math' },
         { ch: '[', kind: 'link' },
         { ch: 'http://', kind: 'url' },
@@ -2396,14 +2778,10 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         continue
       }
       if (hit.kind === 'math') {
-        // 行内公式；不跨行，避免把金额里的美元符号误判
-        var mEnd = -1
-        for (var k = hit.at + 1; k < src.length; k += 1) {
-          if (src[k] === '$' && src[k - 1] !== '\\\\') { mEnd = k; break }
-        }
-        if (mEnd < 0 || mEnd === hit.at + 1) { pushText(src.slice(hit.at, hit.at + 1)); pos = hit.at + 1; continue }
-        box.appendChild(renderMath(src.slice(hit.at + 1, mEnd), false))
-        pos = mEnd + 1
+        var math = mathAt(hit.at)
+        if (!math) { pushText(src.slice(hit.at, hit.at + 1)); pos = hit.at + 1; continue }
+        box.appendChild(renderMath(math.tex, math.display))
+        pos = math.end
         continue
       }
       if (hit.kind === 'link') {
@@ -2469,6 +2847,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 
   var renderMarkdown = function (box, text) {
     var src = String(text || '').replace(/\\r\\n/g, '\\n')
+    var BS = String.fromCharCode(92)
     var lines = src.split('\\n')
     var i = 0
     while (i < lines.length) {
@@ -2508,27 +2887,51 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         continue
       }
 
-      // 块级公式：$$...$$（可跨行）
-      if (trimmed.indexOf('$$') === 0) {
+      // 块级公式：$$...$$ 或 \[...\]（可跨行）；闭合后的尾随文本不丢弃
+      var mathOpen = null
+      var mathClose = null
+      if (trimmed.indexOf('$$') === 0) { mathOpen = '$$'; mathClose = '$$' }
+      else if (trimmed.indexOf(BS + '[') === 0) { mathOpen = BS + '['; mathClose = BS + ']' }
+      if (mathOpen) {
         var texLines = []
-        var rest = trimmed.slice(2)
-        if (rest.indexOf('$$') >= 0) {
-          // 单行 $$...$$
-          box.appendChild(renderMath(rest.slice(0, rest.indexOf('$$')), true))
+        var rest = trimmed.slice(mathOpen.length)
+        var closeAt = rest.indexOf(mathClose)
+        if (closeAt >= 0) {
+          box.appendChild(renderMath(rest.slice(0, closeAt), true))
+          var tail = rest.slice(closeAt + mathClose.length).trim()
+          if (tail) {
+            var tailP = document.createElement('div')
+            tailP.className = 'md-p'
+            appendInline(tailP, tail)
+            box.appendChild(tailP)
+          }
           i += 1
           continue
         }
         if (rest) texLines.push(rest)
         i += 1
         var closed = false
+        var tailAfter = ''
         while (i < lines.length) {
           var cur = lines[i]
-          var closeAt = cur.indexOf('$$')
-          if (closeAt >= 0) { if (cur.slice(0, closeAt).trim()) texLines.push(cur.slice(0, closeAt)); i += 1; closed = true; break }
+          var atClose = cur.indexOf(mathClose)
+          if (atClose >= 0) {
+            if (cur.slice(0, atClose).trim()) texLines.push(cur.slice(0, atClose))
+            tailAfter = cur.slice(atClose + mathClose.length).trim()
+            i += 1
+            closed = true
+            break
+          }
           texLines.push(cur)
           i += 1
         }
-        box.appendChild(renderMath(texLines.join('\\n'), true))
+        box.appendChild(renderMath(texLines.join(String.fromCharCode(10)), true))
+        if (tailAfter) {
+          var afterP = document.createElement('div')
+          afterP.className = 'md-p'
+          appendInline(afterP, tailAfter)
+          box.appendChild(afterP)
+        }
         if (!closed) { /* 未闭合也照常渲染，避免吞掉后面内容 */ }
         continue
       }
@@ -2641,7 +3044,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         var nx = lines[i]
         var nt = nx.trim()
         if (!nt) break
-        if (nt.indexOf('\\u0060\\u0060\\u0060') === 0 || nt.indexOf('$$') === 0) break
+        if (nt.indexOf('\\u0060\\u0060\\u0060') === 0 || nt.indexOf('$$') === 0 || nt.indexOf(BS + '[') === 0) break
         if (/^(#{1,6}\\s|>\\s?|[-*+]\\s|\\d+[.)]\\s)/.test(nt)) break
         if (/^(-{3,}|\\*{3,}|_{3,})$/.test(nt)) break
         if (nt.indexOf('|') >= 0 && i + 1 < lines.length && isTableDivider(lines[i + 1])) break
@@ -2906,7 +3309,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           var textBlocks = pick(['text'])
           var body = isUser
             ? String(m.content || '')
-            : (textBlocks.length ? textBlocks.map(function (b) { return b.text || '' }).join('') : String(m.content || ''))
+            : (textBlocks.length ? textBlocks.map(function (b) { return b.text || '' }).join(String.fromCharCode(10) + String.fromCharCode(10)) : String(m.content || ''))
           var tools = isUser ? [] : pick(['tool', 'search', 'tool_search', 'image_search', 'tool_image_search', 'tool_open'])
 
           // 思考过程默认折叠：不占阅读空间，需要时展开
@@ -2916,11 +3319,11 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
             var sum = document.createElement('summary')
             sum.innerHTML = '<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>'
             var lab = document.createElement('span')
-            lab.textContent = '思考过程 · ' + thinking.length + ' 字'
+            lab.textContent = '已深度思考 · ' + thinking.length + ' 字'
             sum.appendChild(lab)
             det.appendChild(sum)
             var thBody = document.createElement('div')
-            thBody.className = 'body'
+            thBody.className = 'think-body'
             renderMarkdown(thBody, thinking)
             det.appendChild(thBody)
             bubble.appendChild(det)
@@ -3066,16 +3469,11 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                 tbox.appendChild(det)
                 return
               }
-              var tag = document.createElement('span')
-              tag.className = 'tool'
-              var label = b.name || '工具'
-              if (isSearch) label = b.type === 'image_search' ? '图片搜索' : '联网搜索'
-              else if (b.type === 'tool_open') label = '打开网页'
-              if (b.query) label += '：' + String(b.query).slice(0, 30)
-              tag.textContent = label
-              tbox.appendChild(tag)
+              // 没有结果的 tool_open / 普通工具调用不再渲染成“打开网页”这类小按钮；
+              // 只保留上面真正带结果的联网搜索展示框，避免一排无信息量的胶囊。
+              return
             })
-            bubble.appendChild(tbox)
+            if (tbox.childNodes.length) bubble.appendChild(tbox)
           }
 
           if (!thinking && !body && !files.length && !tools.length) {
@@ -3380,6 +3778,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   document.querySelectorAll('#chatSeg button').forEach(function (b) {
     b.onclick = function () {
       chatMode = b.getAttribute('data-trash')
+      $('clearTrashBtn').classList.toggle('hidden', chatMode !== '1')
       document.querySelectorAll('#chatSeg button').forEach(function (x) { x.classList.toggle('on', x === b) })
       activeChat = null
       $('chatDetail').innerHTML = emptyDetail('还没有选中会话', '从左侧列表点一条，这里会显示完整对话、代码块与附件。')
@@ -3394,6 +3793,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       loadChats()
     }
   })
+  $('clearTrashBtn').classList.toggle('hidden', chatMode !== '1')
 
   $('chatSearch').addEventListener('input', function () {
     if (!document.querySelector('[data-view="chats"]').classList.contains('hidden')) renderChatList()
@@ -3531,14 +3931,19 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 
   $('upAdd').onclick = async function () {
     try {
+      // 只粘贴 sk- Key 时也能提交：名称/Base URL 给默认值，服务端仍会再校验。
+      var upName = $('upName').value.trim() || '官方 API'
+      var upBase = $('upBase').value.trim() || (state.envUpstream && state.envUpstream.baseUrl) || 'https://api.deepseek.com'
+      var upDefault = $('upDefault')
       await api('/api/v1/upstreams', {
         method: 'POST',
         body: JSON.stringify({
-          name: $('upName').value, baseUrl: $('upBase').value,
-          apiKey: $('upKey').value, isDefault: $('upDefault').checked,
+          name: upName, baseUrl: upBase,
+          apiKey: $('upKey').value, isDefault: upDefault ? upDefault.checked : false,
         }),
       })
-      $('upName').value = ''; $('upBase').value = ''; $('upKey').value = ''; $('upDefault').checked = false
+      $('upName').value = ''; $('upBase').value = ''; $('upKey').value = ''
+      if (upDefault) upDefault.checked = false
       await load(); toast('已添加')
     } catch (e) { toast(e.message) }
   }
@@ -3597,7 +4002,12 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   }
   $('dshImport').onclick = async function () {
     try {
-      await api('/api/v1/dsh/accounts', { method: 'POST', body: JSON.stringify({ name: $('dshName').value, token: $('dshToken').value }) })
+      var dshToken = $('dshToken').value.trim()
+      if (!dshToken) throw new Error('请粘贴 DSH 令牌')
+      if (/^sk-/i.test(dshToken)) {
+        throw new Error('这看起来像 API Key：请到「API 接入」里添加；DSH 令牌导入只接受浏览器授权后的登录令牌')
+      }
+      await api('/api/v1/dsh/accounts', { method: 'POST', body: JSON.stringify({ name: $('dshName').value, token: dshToken }) })
       $('dshName').value = ''; $('dshToken').value = ''
       await load(); toast('已导入')
     } catch (e) { toast(e.message) }
