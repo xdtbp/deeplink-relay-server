@@ -430,10 +430,9 @@ export async function handleProxy(req, res, url, auth, store, deps) {
   if (chatPath) {
     const wanted = String(req.headers['x-relay-upstream'] ?? '').trim()
     let useWeb = wanted === 'dsweb'
-    if (!wanted && !req.headers['x-relay-dsh'] && !clientCredentials(req).hasAny) {
-      const def = store.defaultUpstream()
-      if (!def?.api_key_enc && !config.upstreamKey && store.getDsWebToken(auth.user.id)?.token_enc) useWeb = true
-    }
+    // 连接了 DS 网页账号时，聊天默认走它（语音/文件等仍走正常上游）；
+    // 想强制走 API 上游时带 x-relay-upstream: <上游 id> 即可。
+    if (!wanted && !req.headers['x-relay-dsh'] && store.getDsWebToken(auth.user.id)?.token_enc) useWeb = true
     if (useWeb) {
       const chunks = []
       let size = 0

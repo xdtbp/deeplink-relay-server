@@ -1272,7 +1272,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
             <div class="card">
               <div class="card-head"><h2>DeepSeek 网页版账号</h2><div class="spacer"></div><span class="meta" id="upDsState">未连接</span></div>
               <div class="hint" style="margin-bottom:10px">
-                登录后可拉取官方聊天记录，同时作为<b>聊天上游</b>（实验性）：纯文字与图片附件可用；语音、文件解析、工具调用暂不支持。配置了 API Key 时优先走 API。
+                登录后可拉取官方聊天记录，同时作为<b>聊天上游</b>（实验性）：连接后聊天默认走网页账号，纯文字与图片附件可用；语音、文件解析、工具调用仍走 API。
               </div>
               <div class="row" style="flex-wrap:wrap;gap:8px">
                 <button id="upDsLogin">打开浏览器登录</button>
