@@ -68,8 +68,9 @@ if (!vbs) {
 const target = path.join(root, vbs)
 // 窗口样式 0 = 隐藏；第三个参数 False = 不等待脚本结束
 const content = `CreateObject("WScript.Shell").Run """${target}""", 0, False\r\n`
-writeFileSync(linkPath, content, 'utf8')
+// 必须带 BOM 的 UTF-16LE：路径含中文，UTF-8 无 BOM 会被 WSH 按系统 ANSI 解读成乱码
+writeFileSync(linkPath, Buffer.from('\ufeff' + content, 'utf16le'))
 console.log(
   `已注册开机自启：\n  启动项：${linkPath}\n  指向：${target}\n  触发：当前用户登录时（无窗口）\n  卸载：node scripts/install-autostart.mjs --remove`
 )
-console.log(`\n内容：\n${readFileSync(linkPath, 'utf8').trim()}`)
+console.log(`\n内容：\n${readFileSync(linkPath, 'utf16le').trim()}`)
