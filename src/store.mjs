@@ -93,6 +93,10 @@ CREATE TABLE IF NOT EXISTS ds_web_tokens (
   token_enc    TEXT NOT NULL,
   account      TEXT NOT NULL DEFAULT '',
   last_sync_at INTEGER NOT NULL DEFAULT 0,
+  auto_enabled INTEGER NOT NULL DEFAULT 0,
+  auto_interval_sec INTEGER NOT NULL DEFAULT 300,
+  auto_mode    TEXT NOT NULL DEFAULT 'incremental',
+  auto_last_run INTEGER NOT NULL DEFAULT 0,
   created_at   INTEGER NOT NULL,
   updated_at   INTEGER NOT NULL
 );
@@ -248,7 +252,7 @@ export class Store {
   #migrate() {
     const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
     // 迁移脚本整体幂等（add 会先查列是否存在），所以只在已是最新版本时跳过
-    if (version >= 9) return
+    if (version >= 10) return
     const columns = (table) =>
       new Set(this.#db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name))
     const add = (table, column, ddl) => {
@@ -305,6 +309,12 @@ export class Store {
       updated_at   INTEGER NOT NULL
     )`)
     this.#db.exec('PRAGMA user_version = 9;')
+    // v10：官方记录定时拉取
+    add('ds_web_tokens', 'auto_enabled', 'auto_enabled INTEGER NOT NULL DEFAULT 0')
+    add('ds_web_tokens', 'auto_interval_sec', 'auto_interval_sec INTEGER NOT NULL DEFAULT 300')
+    add('ds_web_tokens', 'auto_mode', "auto_mode TEXT NOT NULL DEFAULT 'incremental'")
+    add('ds_web_tokens', 'auto_last_run', 'auto_last_run INTEGER NOT NULL DEFAULT 0')
+    this.#db.exec('PRAGMA user_version = 10;')
   }
 
   #stmt(sql) {
@@ -830,6 +840,32 @@ export class Store {
 
   touchDsWebSync(userId, at = Date.now()) {
     this.#stmt('UPDATE ds_web_tokens SET last_sync_at = ? WHERE user_id = ?').run(at, userId)
+  }
+
+  getDsWebSchedule(userId) {
+    return this.#stmt(
+      `SELECT auto_enabled, auto_interval_sec, auto_mode, auto_last_run, last_sync_at
+       FROM ds_web_tokens WHERE user_id = ?`
+    ).get(userId) ?? null
+  }
+
+  saveDsWebSchedule(userId, { enabled, intervalSec, mode }) {
+    return this.#stmt(
+      `UPDATE ds_web_tokens
+       SET auto_enabled = ?, auto_interval_sec = ?, auto_mode = ?, updated_at = ?
+       WHERE user_id = ?`
+    ).run(enabled ? 1 : 0, intervalSec, mode, now(), userId).changes
+  }
+
+  /** 定时任务扫描：只取启用了自动拉取的账号（含加密令牌，调用方自行解密） */
+  listAutoDsWeb() {
+    return this.#stmt(
+      `SELECT * FROM ds_web_tokens WHERE auto_enabled = 1 AND auto_interval_sec > 0`
+    ).all()
+  }
+
+  touchDsWebAutoRun(userId, at = Date.now()) {
+    this.#stmt('UPDATE ds_web_tokens SET auto_last_run = ? WHERE user_id = ?').run(at, userId)
   }
 
   listDsh(userId) {    return this.#stmt(

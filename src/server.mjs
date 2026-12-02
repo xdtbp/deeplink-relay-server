@@ -29,6 +29,7 @@ import { sweepDsh } from './dsh.mjs'
 import { retentionPolicy } from './settings.mjs'
 import { FileArchive } from './files.mjs'
 import { announceUpdate } from './update.mjs'
+import { startDsWebScheduler } from './dsweb-routes.mjs'
 
 const store = new Store()
 const files = config.files.enabled ? new FileArchive(store) : null
@@ -266,6 +267,9 @@ const updateTimer = config.update.enabled
     }, 6 * 3600_000)
   : null
 if (updateTimer) updateTimer.unref()
+
+// 官方聊天记录定时拉取：每 10 秒扫描一次，按账号自己的间隔触发
+startDsWebScheduler({ store })
 
 /* ------------------------------------------------------------------ 启动 */
 

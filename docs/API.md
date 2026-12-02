@@ -622,18 +622,53 @@ chat_sessions/{id}_files/...   附件原件
 
 代理官方会话列表（只读），`sessions[]` 字段：`id/title/pinned/createdAt/updatedAt/cursor`，`hasMore` 表示还有下一页；把 `cursor` 原样带回即可翻页。
 
+### `GET /api/v1/dsweb/library`（完整列表 + 差异标记）
+
+先翻完官方全部分页，再和本地会话比对。同一账号 60 秒内复用缓存，`?refresh=1` 强制刷新。
+
+```json
+{
+  "items": [
+    { "id": "<官方会话 id>", "title": "推优考察意见", "pinned": false,
+      "createdAt": 1791500000000, "updatedAt": 1791500500000,
+      "localId": "", "localUpdatedAt": 0, "matchedBy": "",
+      "syncable": true, "reason": "new" }
+  ],
+  "total": 1474,
+  "syncable": 12,
+  "fetchedAt": 1796200000000
+}
+```
+
+- `reason=new`：本地没有这个对话（先按 id 匹配；id 不存在时，若标题在本地**唯一**匹配，则视为同一会话，`matchedBy=title`）。
+- `reason=newer`：官方 `updatedAt` 比本地新。
+- `reason=same`：本地已是最新。
+- `syncable` 等价于 `reason !== 'same'`，前端据此打「本地没有」「有更新」标记。
+
+### `GET /api/v1/dsweb/schedule` / `PUT /api/v1/dsweb/schedule`（定时拉取）
+
+```json
+{ "enabled": true, "intervalSec": 300, "mode": "incremental" }
+```
+
+- 服务端每 10 秒扫描一次，按每个账号自己的间隔触发；同一用户同一时间只跑一个任务。
+- `mode=incremental`：只拉 `library` 里标记为可同步的会话；`mode=full`：每次全量拉取。
+- `intervalSec` 最小 30、最大 86400；`lastRun` 返回上次自动触发时间。
+
 ### `POST /api/v1/dsweb/pull`（拉取）
 
 ```json
-{ "all": true, "mode": "merge" }
+{ "syncable": true, "mode": "merge" }
 ```
 
-或指定会话：
+也支持全量或指定会话：
 
 ```json
+{ "all": true, "mode": "merge" }
 { "ids": ["<官方会话 id>"], "mode": "new" }
 ```
 
+- `syncable=true`：服务端先刷新完整列表，只拉「本地没有 / 有更新」的会话；标题匹配的会合并到本地同标题会话，不重复建。
 - `mode=merge`（默认）：本地已有同 id 会话时，按 `createdAt` 从旧到新合并消息，同角色同时刻同文本视为同一条（本地优先，保留已归档附件 id）。
 - `mode=new`：本地已有的会话直接跳过。
 - 同一用户同时只能有一个任务，返回 `202 { job }`；进度用下面的接口轮询。
@@ -1356,6 +1391,8 @@ await relayFetch(server, '/api/v1/sync/ack', {
 ---
 
 ## 13. 版本与变更
+
+- `v2.10.0`：官方聊天记录改为**先统计再拉取**——新增 `GET /api/v1/dsweb/library` 翻完远端全部分页，按 id / 唯一标题匹配本地并标记 `new/newer/same`；拉取支持 `syncable` 只同步可同步项。新增定时拉取（30 秒–24 小时、增量/全量、每 10 秒调度扫描），DB v10 增加 `auto_*` 列。页面改为左右布局：左侧账号/定时/拉取，右侧列表带标题标注；「上游接口」新增「登录 DS 账号」tab。
 
 - `v2.9.2`：官方账号登录改为**本机浏览器弹窗 + 自动回调**——服务端拉起独立 Chrome/Edge（临时用户目录、随机 127.0.0.1 调试端口），通过 DevTools Protocol 读取并验证 `userToken` 后加密落库；超时/取消自动关窗清目录，找不到浏览器时仍可手动粘贴。
 

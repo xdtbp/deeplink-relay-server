@@ -27,9 +27,12 @@ const sessions = [
   { id: 'ds_1', title: '官方会话一', pinned: false, inserted_at: 1791500000, updated_at: 1791500500 },
   { id: 'ds_2', title: '官方会话二', pinned: false, inserted_at: 1791600000, updated_at: 1791600500 },
   { id: 'ds_3', title: '官方会话三', pinned: false, inserted_at: 1791700000, updated_at: 1791700500 },
+  { id: 'ds_4', title: '官方会话四', pinned: false, inserted_at: 1791800000, updated_at: 1791800500 },
 ]
-const detail = (id) => ({
-  chat_session: { id, title: sessions.find((s) => s.id === id)?.title ?? id, current_message_id: 4, inserted_at: 1791500000, updated_at: 1791500500, pinned: false },
+const detail = (id) => {
+  const meta = sessions.find((s) => s.id === id) ?? {}
+  return {
+  chat_session: { id, title: meta.title ?? id, current_message_id: 4, inserted_at: meta.inserted_at ?? 1791500000, updated_at: meta.updated_at ?? 1791500500, pinned: false },
   chat_messages: [
     {
       message_id: 1,
@@ -52,7 +55,8 @@ const detail = (id) => ({
     { message_id: 3, parent_id: 2, role: 'USER', inserted_at: 1791500020, fragments: [{ type: 'REQUEST', content: '追问' }] },
     { message_id: 4, parent_id: 3, role: 'ASSISTANT', inserted_at: 1791500030, fragments: [{ type: 'RESPONSE', content: '追问回答' }] },
   ],
-})
+  }
+}
 
 const mock = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x')
@@ -127,7 +131,7 @@ try {
   console.log('远端列表')
   const listed = await call('/api/v1/dsweb/sessions')
   await check('列出 3 条并归一化时间', () => {
-    assert.equal(listed.data.sessions.length, 3)
+    assert.equal(listed.data.sessions.length, 4)
     assert.equal(listed.data.sessions[0].updatedAt, 1791500500000)
   })
 
@@ -142,7 +146,7 @@ try {
   }
   await check('任务完成并导入 3 条', () => {
     assert.equal(job.status, 'done')
-    assert.equal(job.imported, 3)
+    assert.equal(job.imported, 4)
     assert.equal(job.failed, 0)
   })
 
@@ -196,6 +200,56 @@ try {
     await sleep(100)
   }
   await check('已有会话被跳过', () => assert.ok(job.skipped >= 2))
+
+
+  console.log('差异统计')
+  sessions.find((item) => item.id === 'ds_3').updated_at = 1791700600
+  sessions.push({ id: 'ds_5', title: '官方会话五', pinned: false, inserted_at: 1791900000, updated_at: 1791900500 })
+  const library = await call('/api/v1/dsweb/library?refresh=1')
+  await check('完整列表 + 可同步标记', () => {
+    assert.equal(library.data.total, 5)
+    assert.equal(library.data.syncable, 2)
+    const byId = new Map(library.data.items.map((item) => [item.id, item]))
+    assert.equal(byId.get('ds_1').reason, 'same')
+    assert.equal(byId.get('ds_3').reason, 'newer')
+    assert.equal(byId.get('ds_5').reason, 'new')
+    assert.equal(byId.get('ds_5').syncable, true)
+  })
+
+  console.log('增量拉取')
+  const inc = await call('/api/v1/dsweb/pull', { method: 'POST', body: JSON.stringify({ syncable: true }) })
+  for (let i = 0; i < 40; i += 1) {
+    job = (await call(`/api/v1/dsweb/pull/${inc.data.job}`)).data
+    if (job.status !== 'running') break
+    await sleep(100)
+  }
+  await check('只拉可同步的 2 条', () => {
+    assert.equal(job.scope, 'syncable')
+    assert.equal(job.total, 2)
+    assert.equal(job.merged, 1)
+    assert.equal(job.imported, 1)
+  })
+  const ds5 = await call('/api/v1/sync/sessions/ds_5')
+  await check('新会话已入库', () => assert.equal(ds5.status, 200))
+
+  console.log('定时设置')
+  const savedSchedule = await call('/api/v1/dsweb/schedule', { method: 'PUT', body: JSON.stringify({ enabled: true, intervalSec: 1, mode: 'incremental' }) })
+  await check('间隔被夹到最小 30 秒', () => {
+    assert.equal(savedSchedule.data.enabled, true)
+    assert.equal(savedSchedule.data.intervalSec, 30)
+  })
+  const scheduleStatus = await call('/api/v1/dsweb/status')
+  await check('状态里带定时配置', () => assert.equal(scheduleStatus.data.schedule.mode, 'incremental'))
+
+  console.log('定时任务触发')
+  let autoRan = 0
+  for (let i = 0; i < 20; i += 1) {
+    const st = await call('/api/v1/dsweb/status')
+    autoRan = Number(st.data.schedule.lastRun) || 0
+    if (autoRan > 0) break
+    await sleep(1000)
+  }
+  await check('调度器在 10 秒内触发过一次', () => assert.ok(autoRan > 0, 'lastRun 仍为 0'))
 
   console.log('登录任务')
   const unknown = await call('/api/v1/dsweb/login/notexist000')
