@@ -1,4 +1,4 @@
-# 中继服务器 v2.7
+# 中继服务器 v2.9
 
 客户端与 DeepSeek 官方 API 之间的一层自建服务：**全接口转发 + 多端会话同步 + DSH 账号托管 + 自带 WebUI**。
 
@@ -61,6 +61,8 @@ RELAY_PORT=8443 node src/server.mjs
 | 多端同步 | 会话级 LWW；每会话 `rev`；`baseRev` 冲突返回 409 + 最新内容；**走中继的对话由服务端自动抄写**，无需客户端手动上传；增量游标 |
 | 会话解析 | 抄写时保留**思考过程、附件（图片/文件元数据+归档）、联网搜索块、AI 正文**；WebUI 按块渲染，思考默认折叠 |
 | 批量导出 | `GET /api/v1/sync/export`：一页 50 条完整 payload + 附件下载票据，游标按会话 id 续传；可选 NDJSON 流式。1474 会话约 30 次请求（原先约 1475 次），服务端解码约 0.4 秒 |
+| 官方聊天记录 | 「数据同步 → 官方聊天记录」粘贴浏览器 userToken 连接 DeepSeek 网页版，列出远端会话并按需拉取；同 id 会话按时间合并本地与官方消息（同角色同刻同文本去重），也可只导入本地没有的 |
+| 导出官方格式 | `GET /api/v1/export/deepseek.zip` 流式导出 `deepseek_data-*.zip`（format v3，含附件原件），可直接导入官方客户端 |
 | 记录导入 | 直接导入客户端导出的 `deepseek_data-*.zip`（上限 512MB）：流式上传 + 只索引 ZIP 中央目录按需解压；按 `current_message_id` 线性化分支、还原思考/附件/搜索、图片落归档；已有更新副本自动跳过；WebUI 两段式进度条。实测 225MB / 1471 会话 / 643 张图约 7 秒、峰值内存 89MB |
 | 运行设置 | WebUI「设置 → 更多设置」改中继名、回收站/调用记录/同步流水保留期、合并导入是否覆盖同名会话；保留策略即时生效无需重启；运行信息只读展示启动参数 |
 | 回收站 | 删除改为软删除，保留期 1/7/14/30 天；WebUI 可恢复或彻底删除；跨设备删除即时生效；设置页可一键清空全部历史（二次确认 + 清理孤儿附件） |
@@ -140,6 +142,9 @@ RELAY_PORT=8443 node src/server.mjs
 | `RELAY_COMPRESS_ABOVE` | `4096` | 超过该字节数才 gzip，0 关闭 |
 | `RELAY_SECRET` | 空 | 加密 DSH/上游 Key 的主密钥；留空自动生成 `data/secret.key` |
 | `RELAY_ADMIN_PASSWORD` | 空 | 首次启动的管理员密码；留空随机生成并打印 |
+| `RELAY_DSWEB_BASE` | `https://chat.deepseek.com` | 官方站点，测试时可指向本地 mock |
+| `RELAY_DSWEB_CONCURRENCY` | `2` | 拉取并发 |
+| `RELAY_DSWEB_INTERVAL_MS` | `300` | 每条之间的间隔，避免官方限流 |
 | `RELAY_UPDATE_CHECK` | `1` | 是否检查新版本；`0` 完全关闭 |
 | `RELAY_UPDATE_REPO` | `xdtbp/DaFeiYu-relay-server` | GitHub 仓库（`owner/repo`） |
 | `RELAY_UPDATE_TOKEN` | 空 | 仓库私有时的只读令牌（Releases: Read）；公开后无需配置 |
@@ -437,6 +442,8 @@ npm run test:migration
 npm run test:update      # 版本号比较 + 检查更新，自带本地清单服务器，不联网
 npm run test:search      # 搜索文本抽取 + 多关键词 + 接口端到端
 npm run test:export      # 批量导出分页 + 附件票据 + NDJSON
+npm run test:export-deepseek  # 官方格式导出 + ZIP 写入器 + 回灌
+npm run test:dsweb       # 官方账号拉取（本地 mock）+ 合并策略
 ```
 
 代理/SSE 测试需要先启动假上游与两个实例：

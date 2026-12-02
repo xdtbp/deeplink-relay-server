@@ -87,6 +87,16 @@ CREATE TABLE IF NOT EXISTS dsh_accounts (
 );
 CREATE INDEX IF NOT EXISTS idx_dsh_user ON dsh_accounts(user_id);
 
+-- DeepSeek 网页版账号令牌：只读拉取官方历史，不参与对话转发
+CREATE TABLE IF NOT EXISTS ds_web_tokens (
+  user_id      TEXT PRIMARY KEY,
+  token_enc    TEXT NOT NULL,
+  account      TEXT NOT NULL DEFAULT '',
+  last_sync_at INTEGER NOT NULL DEFAULT 0,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   user_id   TEXT NOT NULL,
   id        TEXT NOT NULL,
@@ -238,7 +248,7 @@ export class Store {
   #migrate() {
     const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
     // 迁移脚本整体幂等（add 会先查列是否存在），所以只在已是最新版本时跳过
-    if (version >= 8) return
+    if (version >= 9) return
     const columns = (table) =>
       new Set(this.#db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name))
     const add = (table, column, ddl) => {
@@ -285,7 +295,16 @@ export class Store {
     add('upstreams', 'balance_currency', "balance_currency TEXT NOT NULL DEFAULT ''")
     add('upstreams', 'balance_checked_at', 'balance_checked_at INTEGER NOT NULL DEFAULT 0')
     add('upstreams', 'balance_error', "balance_error TEXT NOT NULL DEFAULT ''")
-    this.#db.exec('PRAGMA user_version = 8;')
+    // v9：DeepSeek 网页版账号（官方历史拉取）
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS ds_web_tokens (
+      user_id      TEXT PRIMARY KEY,
+      token_enc    TEXT NOT NULL,
+      account      TEXT NOT NULL DEFAULT '',
+      last_sync_at INTEGER NOT NULL DEFAULT 0,
+      created_at   INTEGER NOT NULL,
+      updated_at   INTEGER NOT NULL
+    )`)
+    this.#db.exec('PRAGMA user_version = 9;')
   }
 
   #stmt(sql) {
@@ -395,7 +414,7 @@ export class Store {
       const marks = chunk.map(() => '?').join(',')
       rows.push(
         ...this.#stmt(
-          `SELECT id, size, mime, name, is_image FROM app_files
+          `SELECT id, size, mime, name, is_image, storage_key, created_at FROM app_files
            WHERE user_id = ? AND deleted = 0 AND id IN (${marks})`
         ).all(userId, ...chunk)
       )
@@ -788,8 +807,32 @@ export class Store {
 
   /* ------------------------------------------------------------ DSH 账号 */
 
-  listDsh(userId) {
-    return this.#stmt(
+  /* ---------------------------------------------------- DeepSeek 网页版账号 */
+  saveDsWebToken(userId, tokenEnc, account = '') {
+    const at = now()
+    this.#stmt(
+      `INSERT INTO ds_web_tokens (user_id, token_enc, account, last_sync_at, created_at, updated_at)
+       VALUES (?, ?, ?, 0, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         token_enc = excluded.token_enc,
+         account = excluded.account,
+         updated_at = excluded.updated_at`
+    ).run(userId, tokenEnc, account, at, at)
+  }
+
+  getDsWebToken(userId) {
+    return this.#stmt('SELECT * FROM ds_web_tokens WHERE user_id = ?').get(userId) ?? null
+  }
+
+  deleteDsWebToken(userId) {
+    return this.#stmt('DELETE FROM ds_web_tokens WHERE user_id = ?').run(userId).changes > 0
+  }
+
+  touchDsWebSync(userId, at = Date.now()) {
+    this.#stmt('UPDATE ds_web_tokens SET last_sync_at = ? WHERE user_id = ?').run(at, userId)
+  }
+
+  listDsh(userId) {    return this.#stmt(
       `SELECT id, name, device_id, profile, status, is_default, created_at, updated_at, last_used
        FROM dsh_accounts WHERE user_id = ? ORDER BY is_default DESC, created_at`
     ).all(userId)

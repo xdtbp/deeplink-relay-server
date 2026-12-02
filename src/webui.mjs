@@ -956,6 +956,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
             <button data-stab="backup">数据备份</button>
             <button data-stab="maint">数据维护</button>
             <button data-stab="audit">审计日志</button>
+            <button data-stab="dsweb">官方聊天记录</button>
           </div>
 
           <!-- ============ 数据存储 ============ -->
@@ -994,6 +995,9 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                 <span class="meta">导入会替换现有全部会话</span></div>
               <div class="row" style="margin-top:10px">
                 <button id="importBtn">选择归档导入</button>
+              </div>
+              <div class="row" style="margin-top:8px">
+                <button class="ghost" id="exportDeepseek">导出为 DeepSeek 格式（含附件）</button>
               </div>
               <input type="file" id="importFile" accept=".zip,application/zip" class="hidden" />
               <div class="hidden" id="importBar">
@@ -1047,6 +1051,51 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                 <button class="ghost" id="auditRefresh">刷新</button>
               </div>
               <div class="list" id="auditList"></div>
+            </div>
+          </div>
+
+          <!-- ============ 官方聊天记录 ============ -->
+          <div class="tab-panel hidden" data-spanel="dsweb">
+            <div class="card">
+              <div class="card-head"><h2>DeepSeek 官方账号</h2><div class="spacer"></div><span class="meta" id="dsState">未连接</span></div>
+              <div id="dsConnected" class="hidden">
+                <div class="hint" id="dsAccountInfo"></div>
+                <div class="row" style="margin-top:10px">
+                  <button class="ghost" id="dsRefresh">刷新远端列表</button>
+                  <button class="ghost danger" id="dsDisconnect">断开账号</button>
+                </div>
+              </div>
+              <div id="dsLogin">
+                <label for="dsToken">userToken</label>
+                <textarea id="dsToken" rows="3" placeholder="粘贴 chat.deepseek.com 的 userToken" style="width:100%;font-family:var(--mono,monospace);font-size:12px"></textarea>
+                <div class="hint">获取方式：登录 chat.deepseek.com → F12 → Application → Local Storage → <span class="code" style="display:inline;padding:1px 4px">userToken</span> → 复制 value（整段 JSON 也可以）。令牌只加密保存在本机，不会回显。</div>
+                <div class="row" style="margin-top:10px"><button id="dsConnect">连接账号</button></div>
+              </div>
+            </div>
+
+            <div class="card" id="dsListCard">
+              <div class="card-head"><h2>远端会话</h2><div class="spacer"></div><span class="meta" id="dsListMeta">-</span></div>
+              <div class="row" style="margin-bottom:10px">
+                <button class="ghost small" id="dsSelectAll">全选</button>
+                <button class="ghost small" id="dsSelectNone">清空</button>
+                <select id="dsMode" style="max-width:220px">
+                  <option value="merge">冲突：按时间合并</option>
+                  <option value="new">只导入本地没有的</option>
+                </select>
+              </div>
+              <div class="list" id="dsSessions" style="max-height:360px;overflow:auto"></div>
+              <div class="row" style="margin-top:10px">
+                <button id="dsPullSelected">拉取选中</button>
+                <button class="ghost" id="dsPullAll">拉取全部</button>
+                <button class="ghost" id="dsLoadMore">加载更多</button>
+              </div>
+              <div class="hidden" id="dsProgressWrap" style="margin-top:12px">
+                <div class="import-bar">
+                  <div class="import-track"><div class="import-fill" id="dsFill"></div></div>
+                  <div class="import-line"><span id="dsProgressText">准备中…</span><span id="dsProgressPct">0%</span></div>
+                </div>
+              </div>
+              <div class="hint" id="dsHint"></div>
             </div>
           </div>
 
@@ -3532,6 +3581,140 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 
   /** 数据同步页内的分栏切换 */
   var syncTab = 'storage'
+  /* ---------------- 官方聊天记录 ---------------- */
+  var dsItems = []
+  var dsCursor = ''
+  var dsHasMore = false
+  var dsSelected = {}
+  var dsJob = ''
+  var dsTimer = null
+
+  var dsTime = function (ms) {
+    if (!ms) return '-'
+    try { return new Date(Number(ms)).toLocaleString() } catch (e) { return '-' }
+  }
+
+  var renderDsStatus = function (status) {
+    var connected = Boolean(status && status.connected)
+    if ($('dsConnected')) $('dsConnected').classList.toggle('hidden', !connected)
+    if ($('dsLogin')) $('dsLogin').classList.toggle('hidden', connected)
+    if ($('dsState')) $('dsState').textContent = connected ? '已连接' : '未连接'
+    if ($('dsAccountInfo')) {
+      $('dsAccountInfo').textContent = '上次拉取：' + (connected && status.lastSyncAt ? dsTime(status.lastSyncAt) : '从未')
+    }
+    if (!connected) {
+      dsItems = []
+      dsCursor = ''
+      dsHasMore = false
+      dsSelected = {}
+      renderDsList()
+    }
+  }
+
+  var renderDsList = function () {
+    var box = $('dsSessions')
+    if (!box) return
+    box.innerHTML = ''
+    if (!dsItems.length) {
+      box.innerHTML = '<div class="empty">还没有读取远端会话</div>'
+      setText('dsListMeta', '-')
+      if ($('dsLoadMore')) $('dsLoadMore').classList.add('hidden')
+      return
+    }
+    dsItems.forEach(function (item) {
+      var row = document.createElement('label')
+      row.style.cssText = 'display:flex;align-items:center;gap:9px;padding:7px 2px;border-bottom:1px solid var(--border)'
+      var cb = document.createElement('input')
+      cb.type = 'checkbox'
+      cb.checked = Boolean(dsSelected[item.id])
+      cb.onchange = function () { dsSelected[item.id] = cb.checked }
+      var title = document.createElement('span')
+      title.textContent = item.title || item.id
+      title.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'
+      var meta = document.createElement('span')
+      meta.className = 'meta'
+      meta.textContent = dsTime(item.updatedAt)
+      row.appendChild(cb)
+      row.appendChild(title)
+      row.appendChild(meta)
+      box.appendChild(row)
+    })
+    setText('dsListMeta', '已加载 ' + dsItems.length + ' 条' + (dsHasMore ? '（还有更多）' : ''))
+    if ($('dsLoadMore')) $('dsLoadMore').classList.toggle('hidden', !dsHasMore)
+  }
+
+  var loadDsWeb = async function () {
+    try {
+      renderDsStatus(await api('/api/v1/dsweb/status'))
+    } catch (e) { toast(e.message) }
+  }
+
+  var loadDsSessions = async function (append) {
+    var btn = $('dsRefresh')
+    if (btn) btn.disabled = true
+    try {
+      var query = append && dsCursor ? '?cursor=' + encodeURIComponent(dsCursor) : ''
+      var data = await api('/api/v1/dsweb/sessions' + query)
+      dsItems = append ? dsItems.concat(data.sessions || []) : (data.sessions || [])
+      dsCursor = data.cursor || ''
+      dsHasMore = Boolean(data.hasMore)
+      renderDsList()
+    } catch (e) {
+      toast(e.message)
+    } finally {
+      if (btn) btn.disabled = false
+    }
+  }
+
+  var dsPoll = function () {
+    if (dsTimer) clearTimeout(dsTimer)
+    dsTimer = setTimeout(async function () {
+      if (!dsJob) return
+      try {
+        var job = await api('/api/v1/dsweb/pull/' + dsJob)
+        var pct = job.total ? Math.round((job.done * 100) / job.total) : 0
+        setText('dsProgressPct', pct + '%')
+        if ($('dsFill')) $('dsFill').style.width = Math.min(100, pct) + '%'
+        setText('dsProgressText',
+          (job.phase === 'listing' ? '读取远端列表…' : ('拉取 ' + job.done + '/' + job.total)) +
+          ' · 新增 ' + job.imported + ' / 合并 ' + job.merged + ' / 跳过 ' + job.skipped + ' / 失败 ' + job.failed)
+        if (job.status === 'running') { dsPoll(); return }
+        dsJob = ''
+        if (job.status === 'done') {
+          toast('拉取完成：新增 ' + job.imported + '，合并 ' + job.merged)
+          await loadChats()
+        } else {
+          toast('拉取失败：' + (job.error || '未知错误'))
+        }
+        if ($('dsProgressWrap')) {
+          setTimeout(function () { $('dsProgressWrap').classList.add('hidden') }, 2500)
+        }
+      } catch (e) {
+        dsJob = ''
+        toast(e.message)
+      }
+    }, 900)
+  }
+
+  var startDsPull = async function (all) {
+    var ids = Object.keys(dsSelected).filter(function (id) { return dsSelected[id] })
+    if (!all && !ids.length) { toast('先勾选要拉取的会话'); return }
+    if (!all && !confirm('拉取选中的 ' + ids.length + ' 条会话？')) return
+    if (all && !confirm('拉取官方账号下的全部会话？数量多时会持续几分钟。')) return
+    try {
+      var r = await api('/api/v1/dsweb/pull', {
+        method: 'POST',
+        body: JSON.stringify({ ids: ids, all: Boolean(all), mode: $('dsMode').value }),
+      })
+      dsJob = r.job
+      if ($('dsProgressWrap')) $('dsProgressWrap').classList.remove('hidden')
+      setText('dsProgressText', '已提交，等待远端响应…')
+      setText('dsProgressPct', '0%')
+      if ($('dsFill')) $('dsFill').style.width = '0%'
+      dsPoll()
+    } catch (e) { toast(e.message) }
+  }
+
   var switchSyncTab = function (name) {
     syncTab = name
     document.querySelectorAll('#syncTabs button').forEach(function (b) {
@@ -3544,6 +3727,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     if (name === 'backup') loadBackups()
     if (name === 'audit') loadAudit()
     if (name === 'maint') renderOps()
+    if (name === 'dsweb') loadDsWeb()
   }
 
   /**
@@ -3910,6 +4094,62 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         importFile.value = ''
       }
     }
+  }
+
+  // 导出为官方客户端兼容包：Cookie 会话直接走浏览器下载
+  if ($('exportDeepseek')) {
+    $('exportDeepseek').onclick = function () {
+      var btn = $('exportDeepseek')
+      var old = btn.textContent
+      btn.disabled = true
+      btn.textContent = '正在打包…'
+      window.location.href = '/api/v1/export/deepseek.zip'
+      setTimeout(function () { btn.disabled = false; btn.textContent = old }, 4000)
+    }
+  }
+
+  /* ---------------- 官方聊天记录 ---------------- */
+  if ($('dsConnect')) {
+    $('dsConnect').onclick = async function () {
+      var value = $('dsToken').value.trim()
+      if (!value) { toast('请粘贴 userToken'); return }
+      var btn = $('dsConnect')
+      var old = btn.textContent
+      btn.disabled = true
+      btn.textContent = '验证中…'
+      try {
+        var r = await api('/api/v1/dsweb/token', { method: 'POST', body: JSON.stringify({ token: value }) })
+        $('dsToken').value = ''
+        toast('已连接，首屏 ' + r.firstPage + ' 条')
+        await loadDsWeb()
+        await loadDsSessions(false)
+      } catch (e) {
+        toast(e.message)
+      } finally {
+        btn.disabled = false
+        btn.textContent = old
+      }
+    }
+    $('dsDisconnect').onclick = async function () {
+      if (!confirm('断开后需要重新粘贴令牌，已拉取的会话不受影响。继续？')) return
+      try {
+        await api('/api/v1/dsweb/token', { method: 'DELETE' })
+        toast('已断开')
+        await loadDsWeb()
+      } catch (e) { toast(e.message) }
+    }
+    $('dsRefresh').onclick = function () { void loadDsSessions(false) }
+    $('dsLoadMore').onclick = function () { void loadDsSessions(true) }
+    $('dsSelectAll').onclick = function () {
+      dsItems.forEach(function (item) { dsSelected[item.id] = true })
+      renderDsList()
+    }
+    $('dsSelectNone').onclick = function () {
+      dsSelected = {}
+      renderDsList()
+    }
+    $('dsPullSelected').onclick = function () { void startDsPull(false) }
+    $('dsPullAll').onclick = function () { void startDsPull(true) }
   }
 
   $('loginBtn').onclick = async function () {

@@ -185,6 +185,16 @@ export const config = {
     cacheChars: num(process.env.RELAY_SEARCH_CACHE_CHARS, 24_000_000),
   },
 
+  /** DeepSeek 网页版账号（官方历史记录拉取） */
+  dsweb: {
+    /** 官方站点；测试可指向本地 mock */
+    base: str(process.env.RELAY_DSWEB_BASE, 'https://chat.deepseek.com').replace(/\/+$/, ''),
+    timeoutMs: num(process.env.RELAY_DSWEB_TIMEOUT_MS, 20000),
+    /** 拉取并发与请求间隔，避免触发官方限流 */
+    concurrency: num(process.env.RELAY_DSWEB_CONCURRENCY, 2),
+    intervalMs: num(process.env.RELAY_DSWEB_INTERVAL_MS, 300),
+  },
+
   /** 版本更新检查：只读远端元数据，不下载、不替换文件 */
   update: {
     enabled: bool(process.env.RELAY_UPDATE_CHECK, true),

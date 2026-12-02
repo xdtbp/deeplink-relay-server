@@ -45,13 +45,14 @@
 
 ---
 
-## 3. 会话同步 — 9 个
+## 3. 会话同步 — 10 个
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
 | `GET` | `/api/v1/sync/state` | 同步概览：统计、游标、服务时间、分页上限 |
 | `GET` | `/api/v1/sync/index` | **索引同步**：全量会话摘要（标题/rev/时间），不含正文，不分页 |
 | `GET` | `/api/v1/sync/export` | **批量导出**：分页拉完整 payload + 附件票据，游标续传；支持 NDJSON 流式 |
+| `GET` | `/api/v1/export/deepseek.zip` | **导出官方格式**：流式 zip（manifest v3 + 附件原件），可直接导入客户端 |
 | `GET` | `/api/v1/sync/changes` | 增量变更流（`since`/`limit`），返回游标与 `hasMore` |
 | `POST` | `/api/v1/sync/ack` | 上报客户端已处理到的游标 |
 | `GET` | `/api/v1/sync/sessions` | 会话摘要分页列表（`limit`/`offset`） |
@@ -101,6 +102,17 @@
 | `PATCH` / `PUT` | `/api/v1/dsh/accounts/:id` | 改名称/设默认 |
 | `DELETE` | `/api/v1/dsh/accounts/:id` | 删除账号 |
 | `POST` | `/api/v1/dsh/accounts/:id/refresh` | 刷新访问令牌 |
+
+## 7.5 DeepSeek 官方账号（只读拉取）— 5 个
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `POST` | `/api/v1/dsweb/token` | 用浏览器 `userToken` 连接官方账号（加密落库） |
+| `DELETE` | `/api/v1/dsweb/token` | 断开账号 |
+| `GET` | `/api/v1/dsweb/status` | 连接状态、上次拉取时间 |
+| `GET` | `/api/v1/dsweb/sessions` | 代理官方会话列表（`cursor` 翻页） |
+| `POST` | `/api/v1/dsweb/pull` | 拉取全部/选中会话（`mode=merge/new`） |
+| `GET` | `/api/v1/dsweb/pull/:jobId` | 拉取进度与结果 |
 
 ## 8. 文件归档 — 5 个
 

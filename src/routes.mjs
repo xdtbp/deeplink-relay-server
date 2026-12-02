@@ -33,6 +33,8 @@ import { describeSettings, writeSetting, readSetting, retentionPolicy } from './
 import { cachedSessionText, collectSessionText, matchSession, tokenizeQuery } from './search.mjs'
 import { checkForUpdate } from './update.mjs'
 import { handleSyncExport } from './export.mjs'
+import { handleDeepSeekExport } from './export-deepseek.mjs'
+import { handleDsWeb } from './dsweb-routes.mjs'
 import {
   startLogin,
   completeLogin,
@@ -2133,6 +2135,14 @@ export const createRouter = (ctx) => async (req, res, url) => {
     return
   }
 
+  // 导出为 DeepSeek 客户端兼容包（manifest v3 + 附件原件）
+  if (url.pathname === '/api/v1/export/deepseek.zip' && req.method === 'GET') {
+    const auth = requireAuth(req, res, store)
+    if (!auth) return
+    await handleDeepSeekExport(req, res, url, ctx, auth)
+    return
+  }
+
   if (url.pathname === '/api/v1/relay/info') {
     json(req, res, 200, {
       name: store.getSetting('relayName', config.name),
@@ -2321,6 +2331,14 @@ export const createRouter = (ctx) => async (req, res, url) => {
     if (!auth) return
     if (!takeApiBudget(req, res, ctx, auth)) return
     await upstreamRoutes(req, res, url, ctx, auth)
+    return
+  }
+
+  if (url.pathname.startsWith('/api/v1/dsweb/')) {
+    const auth = requireAuth(req, res, store)
+    if (!auth) return
+    if (!takeApiBudget(req, res, ctx, auth)) return
+    await handleDsWeb(req, res, url, ctx, auth)
     return
   }
 
