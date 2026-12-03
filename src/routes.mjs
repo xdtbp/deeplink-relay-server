@@ -35,6 +35,8 @@ import { checkForUpdate } from './update.mjs'
 import { handleSyncExport } from './export.mjs'
 import { handleDeepSeekExport } from './export-deepseek.mjs'
 import { handleDsWeb } from './dsweb-routes.mjs'
+import { repairSessions } from './session-repair.mjs'
+import { PRESETS, SPEEDS, resolveOptions, detectFfmpeg, scanCandidates, startCompress, compressJob, cancelCompress, listAttachmentBackups } from './blob-compress.mjs'
 import {
   startLogin,
   completeLogin,
@@ -83,7 +85,12 @@ const hhmm = (at) => {
 }
 const mmdd = (at) => {
   const d = new Date(at)
-  return `${d.getMonth() + 1}/${d.getDate()}`
+  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`
+}
+/** 跨天区间用「日期 + 时间」，避免 24h / 3d 的 x 轴只看到时分、分不清是哪天 */
+const dayHour = (at) => {
+  const d = new Date(at)
+  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 /**
@@ -92,9 +99,9 @@ const mmdd = (at) => {
  */
 const RANGES = {
   '1h': { key: '1h', spanMs: 3_600_000, bucketMs: 180_000, buckets: 20, label: hhmm },
-  '24h': { key: '24h', spanMs: 86_400_000, bucketMs: 3_600_000, buckets: 24, label: hhmm },
-  '3d': { key: '3d', spanMs: 3 * 86_400_000, bucketMs: 3 * 3_600_000, buckets: 24, label: hhmm },
-  '7d': { key: '7d', spanMs: 7 * 86_400_000, bucketMs: 7 * 3_600_000, buckets: 24, label: (at) => `${mmdd(at)} ${hhmm(at)}` },
+  '24h': { key: '24h', spanMs: 86_400_000, bucketMs: 3_600_000, buckets: 24, label: dayHour },
+  '3d': { key: '3d', spanMs: 3 * 86_400_000, bucketMs: 3 * 3_600_000, buckets: 24, label: dayHour },
+  '7d': { key: '7d', spanMs: 7 * 86_400_000, bucketMs: 7 * 3_600_000, buckets: 24, label: dayHour },
   '14d': { key: '14d', spanMs: 14 * 86_400_000, bucketMs: 14 * 3_600_000, buckets: 24, label: mmdd },
   '30d': { key: '30d', spanMs: 30 * 86_400_000, bucketMs: 30 * 3_600_000, buckets: 30, label: mmdd },
 }
@@ -1923,6 +1930,9 @@ const webRoutes = async (req, res, url, ctx) => {
     if (action === 'optimize') result = store.optimize()
     else if (action === 'checkpoint') result = store.checkpoint()
     else if (action === 'integrity') result = store.integrityCheck()
+    else if (action === 'normalize') {
+      result = repairSessions(store, auth.user.id)
+    }
     else if (action === 'prune') {
       // 手动清理必须与后台维护读取同一份 WebUI 设置；否则设置页改了保留期，手动清理仍按环境变量算。
       const policy = retentionPolicy(store)
@@ -2112,6 +2122,82 @@ const fileRoutes = async (req, res, url, ctx, auth) => {
       'Content-Security-Policy': 'sandbox',
     })
     res.end(content.data)
+    return
+  }
+
+  /* ---------------- 附件压缩 ---------------- */
+
+  const czBase = `${base}/compress`
+  if (url.pathname === `${czBase}/plan` && req.method === 'GET') {
+    if (!guardAdmin(req, res, auth)) return
+    const options = resolveOptions({
+      mode: url.searchParams.get('mode') || '',
+      speed: url.searchParams.get('speed') || '',
+      maxDim: url.searchParams.get('maxDim'),
+      quality: url.searchParams.get('quality'),
+      format: url.searchParams.get('format'),
+      minBytes: url.searchParams.get('minBytes'),
+    })
+    const ff = detectFfmpeg()
+    const scan = scanCandidates(ctx, options)
+    json(req, res, 200, {
+      options,
+      ffmpeg: ff,
+      presets: Object.values(PRESETS).map((item) => ({
+        key: item.key, label: item.label, desc: item.desc,
+        maxDim: item.maxDim, quality: item.quality, format: item.format, minBytes: item.minBytes,
+      })),
+      speeds: Object.values(SPEEDS).map((item) => ({
+        key: item.key, label: item.label, concurrency: item.concurrency,
+      })),
+      stats: scan.stats,
+      estimate: scan.estimate,
+      backups: listAttachmentBackups(),
+    })
+    return
+  }
+
+  if (url.pathname === czBase && req.method === 'POST') {
+    if (!guardAdmin(req, res, auth)) return
+    const body = await readJson(req, config.maxBody.json).catch(() => ({}))
+    const options = resolveOptions(body?.options ?? body)
+    try {
+      const job = startCompress(ctx, options, { userId: auth.user.id })
+      ctx.store.audit(auth.user.id, 'files.compress', job.id, `${options.key}/${options.maxDim}/${options.quality}`, clientIp(req))
+      json(req, res, 202, { job })
+    } catch (error) {
+      fail(req, res, error?.status || 500, error?.code || 'compress_failed', error?.message ?? '无法开始压缩')
+    }
+    return
+  }
+
+  const czJobMatch = url.pathname.match(/^\/api\/v1\/files\/compress\/([A-Za-z0-9]+)$/)
+  if (czJobMatch && req.method === 'GET') {
+    if (!guardAdmin(req, res, auth)) return
+    const job = compressJob(czJobMatch[1])
+    if (!job) {
+      fail(req, res, 404, 'not_found', '任务不存在或已过期')
+      return
+    }
+    json(req, res, 200, job)
+    return
+  }
+
+  const czCancelMatch = url.pathname.match(/^\/api\/v1\/files\/compress\/([A-Za-z0-9]+)\/cancel$/)
+  if (czCancelMatch && req.method === 'POST') {
+    if (!guardAdmin(req, res, auth)) return
+    const job = cancelCompress(czCancelMatch[1])
+    if (!job) {
+      fail(req, res, 404, 'not_found', '任务不存在或已过期')
+      return
+    }
+    json(req, res, 200, job)
+    return
+  }
+
+  if (url.pathname === `${czBase}/backups` && req.method === 'GET') {
+    if (!guardAdmin(req, res, auth)) return
+    json(req, res, 200, { backups: listAttachmentBackups() })
     return
   }
 
@@ -2466,7 +2552,10 @@ export const createRouter = (ctx) => async (req, res, url) => {
     if (!takeApiBudget(req, res, ctx, auth)) return
     const range = RANGES[String(url.searchParams.get('range') ?? '24h')] ?? RANGES['24h']
     const now = Date.now()
-    const since = now - range.spanMs
+    // 以「下一个分桶边界」为窗口末尾：刻度落在整点 / 整 3 小时上，
+    // 同时保证包含当前时刻（否则最近一格会落在窗口外被丢掉）。
+    const end = Math.ceil(now / range.bucketMs) * range.bucketMs
+    const since = end - range.bucketMs * range.buckets
     const buckets = []
     for (let i = 0; i < range.buckets; i += 1) {
       const at = since + i * range.bucketMs

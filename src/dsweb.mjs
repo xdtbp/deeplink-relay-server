@@ -11,6 +11,7 @@
  * 只读：不会向官方账号写入任何内容。
  */
 import { config } from './config.mjs'
+import { normalizeMessages } from './session-shape.mjs'
 
 const normalizeTime = (value) => {
   const n = Number(value)
@@ -311,7 +312,8 @@ export const conversationToPayload = (detail) => {
     pinned: Boolean(session.pinned),
     createdAt,
     updatedAt: normalizeTime(session.updated_at) || createdAt,
-    messages,
+    // 客户端要求每条消息都有字符串 id 与线性 parentId；官方原始数据没有，统一在这里补齐
+    messages: normalizeMessages(messages),
     source: 'deepseek-web',
   }
 }
@@ -377,11 +379,8 @@ export const mergePayloads = (local, remote) => {
     merged.push(message)
   }
   merged.sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0))
-  const messages = merged.map((message, index) => ({
-    ...message,
-    id: `m_${index + 1}`,
-    parentId: index > 0 ? `m_${index}` : null,
-  }))
+  // 时间戳在两端并不可靠（出现过回答比提问早 5ms），按「提问为中心」重新归位并合并重复回答
+  const messages = normalizeMessages(merged)
   const createdAts = messages.map((m) => Number(m.createdAt) || 0).filter(Boolean)
   return {
     ...local,

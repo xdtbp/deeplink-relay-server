@@ -260,6 +260,55 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   .storage-legend .lg .lg-v{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:600}
   .storage-legend .lg .lg-p{color:var(--muted);font-size:11px;width:44px;text-align:right;flex:none}
   /* ---- 维护操作网格 ---- */
+  /* 附件压缩：给足操作空间，左右两栏，右侧固定高度控制台 */
+  .cz-card{padding-bottom:18px}
+  .cz-grid{display:grid;grid-template-columns:minmax(300px,420px) minmax(380px,1fr);gap:22px;align-items:start;margin-top:6px}
+  @media (max-width: 1280px){.cz-grid{grid-template-columns:1fr}}
+  @media (max-width: 620px){.cz-stats{grid-template-columns:1fr}}
+  .cz-col{display:flex;flex-direction:column;gap:14px;min-width:0}
+  .cz-presets{display:flex;flex-direction:column;gap:10px}
+  .cz-preset{display:flex;flex-direction:column;gap:6px;padding:14px 16px;border:1px solid var(--border);
+    border-radius:10px;cursor:pointer;background:var(--card-2);transition:border-color .15s,box-shadow .15s}
+  .cz-preset:hover{border-color:var(--border-strong)}
+  .cz-preset.on{border-color:var(--brand);box-shadow:0 0 0 2px color-mix(in srgb,var(--brand) 18%,transparent)}
+  .cz-preset .t{display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:600}
+  .cz-preset .t em{font-style:normal;font-size:10.5px;font-weight:500;color:var(--brand);
+    background:color-mix(in srgb,var(--brand) 10%,transparent);border-radius:999px;padding:1px 7px}
+  .cz-preset .d{font-size:11.5px;color:var(--muted);line-height:1.7}
+  .cz-preset .f{display:flex;gap:14px;font-size:10.5px;color:var(--muted-2);font-family:ui-monospace,Menlo,Consolas,monospace}
+  .cz-custom{display:flex;flex-direction:column;gap:12px;padding:14px 16px;border:1px dashed var(--border);
+    border-radius:10px;background:color-mix(in srgb,var(--text) 3%,transparent)}
+  .cz-field{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--muted)}
+  .cz-field span{width:82px;flex:0 0 auto}
+  .cz-field input[type=range]{flex:1;min-width:0;accent-color:var(--brand)}
+  .cz-field b{width:44px;text-align:right;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--text)}
+  .cz-field em{font-style:normal;font-size:10.5px;color:var(--muted-2)}
+  .cz-field select,.cz-field input[type=number]{flex:1;min-width:0}
+  .cz-speed{display:flex;align-items:center;gap:12px;font-size:12px;color:var(--muted)}
+  .cz-speed .lb{width:82px;flex:0 0 auto}
+  .cz-seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--card-2)}
+  .cz-seg button{border:0;background:transparent;color:var(--muted);font-size:12px;padding:7px 14px;cursor:pointer;
+    border-right:1px solid var(--border);font-family:inherit}
+  .cz-seg button:last-child{border-right:0}
+  .cz-seg button:hover{background:color-mix(in srgb,var(--text) 5%,transparent)}
+  .cz-seg button.on{background:var(--brand);color:#fff}
+  .cz-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:2px}
+  .cz-actions button{min-width:104px}
+  .cz-right{gap:16px}
+  .cz-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  .cz-stat{display:flex;flex-direction:column;gap:5px;padding:14px 16px;border:1px solid var(--border);
+    border-radius:10px;background:var(--card-2)}
+  .cz-stat i{font-style:normal;font-size:10.5px;color:var(--muted);letter-spacing:.02em}
+  .cz-stat b{font-size:19px;font-weight:600;font-family:ui-monospace,Menlo,Consolas,monospace}
+  .cz-console{height:260px;overflow:auto;border:1px solid var(--border);border-radius:10px;
+    background:color-mix(in srgb,var(--text) 4%,transparent);padding:12px 14px;
+    font:11.5px/1.75 ui-monospace,Menlo,Consolas,monospace;color:var(--muted)}
+  .cz-console .ln{white-space:pre-wrap;word-break:break-all}
+  .cz-console .ln b{color:var(--text);font-weight:600}
+  .cz-console .ln.warn{color:var(--warn)}
+  .cz-console .ln.ok{color:var(--ok)}
+  .cz-console .empty{font-family:inherit;font-size:11.5px}
+
   .maint-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:9px}
   .maint-item{display:flex;flex-direction:column;gap:6px;padding:12px 13px;border:1px solid var(--border);
     border-radius:var(--radius-sm);background:var(--card);transition:border-color .15s ease,background .15s ease}
@@ -1068,6 +1117,61 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 
           <!-- ============ 数据维护 ============ -->
           <div class="tab-panel hidden" data-spanel="maint">
+            <div class="card cz-card" id="czCard">
+              <div class="card-head"><h2>附件压缩</h2><div class="spacer"></div><span class="meta" id="czMeta">读取中…</span></div>
+              <div class="cz-grid">
+                <div class="cz-col">
+                  <div class="cz-presets" id="czPresets">
+                    <div class="empty">读取预设…</div>
+                  </div>
+                  <div class="cz-custom hidden" id="czCustom">
+                    <label class="cz-field"><span>最长边</span>
+                      <input type="range" id="czDim" min="320" max="4096" step="16" value="1600" />
+                      <b id="czDimVal">1600</b>
+                    </label>
+                    <label class="cz-field"><span>质量</span>
+                      <input type="range" id="czQuality" min="30" max="95" step="1" value="75" />
+                      <b id="czQualityVal">75</b>
+                    </label>
+                    <label class="cz-field"><span>输出格式</span>
+                      <select id="czFormat" class="grow">
+                        <option value="webp">WebP（推荐，支持透明）</option>
+                        <option value="jpeg">JPEG（不支持透明）</option>
+                      </select>
+                    </label>
+                    <label class="cz-field"><span>最小处理体积</span>
+                      <input type="number" id="czMinKb" min="0" max="51200" step="16" value="64" />
+                      <em>KB</em>
+                    </label>
+                  </div>
+                  <div class="cz-speed">
+                    <span class="lb">处理速度</span>
+                    <div class="cz-seg" id="czSpeedSeg"></div>
+                  </div>
+                  <div class="cz-actions">
+                    <button class="ghost" id="czPlan">预览方案</button>
+                    <button id="czStart">开始压缩</button>
+                    <button class="ghost danger hidden" id="czCancel">取消任务</button>
+                  </div>
+                  <div class="hint" id="czHint">压缩前会把受影响的附件备份到 data/backups/attachments-*（硬链接，不占额外空间）。只处理图片，文档与压缩包跳过。</div>
+                </div>
+                <div class="cz-col cz-right">
+                  <div class="cz-stats" id="czStats">
+                    <div class="cz-stat"><i>附件总量</i><b id="czTotal">-</b></div>
+                    <div class="cz-stat"><i>可压缩</i><b id="czCand">-</b></div>
+                    <div class="cz-stat"><i>预计释放</i><b id="czSaved">-</b></div>
+                  </div>
+                  <div class="cz-progress hidden" id="czProgressWrap">
+                    <div class="import-bar">
+                      <div class="import-track"><div class="import-fill" id="czFill"></div></div>
+                      <div class="import-line"><span id="czProgressText">准备中…</span><span id="czProgressPct">0%</span></div>
+                    </div>
+                  </div>
+                  <div class="cz-console" id="czLog"><div class="empty">选择预设后点「预览方案」查看可压缩的附件与预计收益</div></div>
+                </div>
+              </div>
+            </div>
+
             <div class="card" id="maintCard">
               <div class="card-head"><h2>维护操作</h2><div class="spacer"></div>
                 <span class="meta">按需执行，不会丢数据</span></div>
@@ -1496,6 +1600,25 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   var rangeLabel = function (r) {
     return { '1h': '近 1 小时', '24h': '近 24 小时', '3d': '近 3 天', '7d': '近 7 天', '14d': '近 14 天', '30d': '近 30 天' }[r] || r
   }
+  var two = function (n) { return String(n).padStart(2, '0') }
+  var fmtClock = function (ms) {
+    var d = new Date(ms)
+    return two(d.getHours()) + ':' + two(d.getMinutes())
+  }
+  var fmtDayClock = function (ms) {
+    var d = new Date(ms)
+    return two(d.getMonth() + 1) + '/' + two(d.getDate()) + ' ' + fmtClock(ms)
+  }
+  /** 明确当前图表覆盖的时间窗，避免只看「近 24 小时」不知道起止 */
+  var rangeWindow = function (s) {
+    if (!s || !Array.isArray(s.buckets) || !s.buckets.length) return ''
+    var start = s.buckets[0].at
+    var span = (Number(s.bucketMs) || 0) * s.buckets.length
+    var end = start + span
+    return range === '1h'
+      ? fmtClock(start) + ' → ' + fmtClock(end)
+      : fmtDayClock(start) + ' → ' + fmtDayClock(end)
+  }
 
   var renderBars = function () {
     var box = $('barChart')
@@ -1544,15 +1667,22 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         acc += h
       }
     }
-    var step = Math.max(1, Math.ceil(n / 7))
-    for (var i3 = 0; i3 < n; i3 += step) {
+    // 刻度：约 6 个，且一定包含最后一格（否则看不出窗口截止到什么时候）
+    var step = Math.max(1, Math.ceil((n - 1) / 6))
+    var ticks = []
+    for (var i3 = 0; i3 < n; i3 += step) ticks.push(i3)
+    if (ticks[ticks.length - 1] !== n - 1) {
+      if (n - 1 - ticks[ticks.length - 1] < step * 0.6) ticks[ticks.length - 1] = n - 1
+      else ticks.push(n - 1)
+    }
+    ticks.forEach(function (idx) {
       var tx2 = mk('text', {
-        x: padL + slot * i3 + slot / 2, y: H - 8, 'text-anchor': 'middle',
+        x: padL + slot * idx + slot / 2, y: H - 8, 'text-anchor': 'middle',
         'font-size': 10, fill: 'currentColor', 'fill-opacity': 0.5
       })
-      tx2.textContent = buckets[i3].label
+      tx2.textContent = buckets[idx].label
       svg.appendChild(tx2)
-    }
+    })
     box.appendChild(svg)
     list.forEach(function (s) {
       var item = document.createElement('span')
@@ -1676,7 +1806,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     var t = series.totals || {}
     setText('kReq', fmtNum(t.requests || 0))
     setText('kTok', fmtNum(t.tokens || 0))
-    setText('kReqSub', rangeLabel(range) + ' · ' + series.buckets.length + ' 个分桶')
+    setText('kReqSub', rangeWindow(series))
     setText('dashSub', (state && state.name ? state.name : '中继') + ' · ' + rangeLabel(range))
     if (state) {
       setText('kDev', state.counts ? state.counts.devices : 0)
@@ -2695,10 +2825,212 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     { id: 'optimize', name: '优化查询计划', desc: '刷新 SQLite 统计信息', done: '已优化' },
     { id: 'checkpoint', name: '合并 WAL', desc: '把预写日志合并回主库', done: 'WAL 已合并' },
     { id: 'integrity', name: '完整性检查', desc: '只读检查数据库是否损坏', done: '数据库完整' },
+    { id: 'normalize', name: '修复会话结构', desc: '把错位与重复的消息整理成「提问 → 回答」，只改结构、不改文字', done: '已修复', confirm: '扫描并修复全部会话的消息顺序？' },
     { id: 'prune', name: '清理过期流水', desc: '删除超期的同步与调用记录', done: '已清理', confirm: '确定清理过期流水？' }
   ]
 
   /** 维护项 → 卡片：名称、说明、结果、按钮，一屏能看全 */
+  /* ---------------- 附件压缩 ---------------- */
+  var czMode = 'balanced'
+  var czSpeed = 'normal'
+  var czSpeeds = []
+  var czPresets = []
+  var czJob = ''
+  var czTimer = null
+  var czLogSeen = 0
+  var czPlanTimer = null
+
+  var scheduleCzPlan = function () {
+    if (czPlanTimer) clearTimeout(czPlanTimer)
+    czPlanTimer = setTimeout(function () { czPlanTimer = null; void loadCzPlan() }, 400)
+  }
+
+  var czLogLine = function (text, cls) {
+    var box = $('czLog')
+    if (!box) return
+    if (box.querySelector('.empty')) box.innerHTML = ''
+    var line = document.createElement('div')
+    line.className = 'ln' + (cls ? ' ' + cls : '')
+    line.textContent = clock(Date.now()) + '  ' + text
+    box.appendChild(line)
+    while (box.childNodes.length > 200) box.removeChild(box.firstChild)
+    box.scrollTop = box.scrollHeight
+  }
+
+  var czOptions = function () {
+    if (czMode !== 'custom') return { mode: czMode, speed: czSpeed }
+    return {
+      mode: 'custom',
+      speed: czSpeed,
+      maxDim: Number($('czDim').value) || 1600,
+      quality: Number($('czQuality').value) || 75,
+      format: $('czFormat').value === 'jpeg' ? 'jpeg' : 'webp',
+      minBytes: Math.max(0, Number($('czMinKb').value) || 0) * 1024,
+    }
+  }
+
+  var czQuery = function () {
+    var opts = czOptions()
+    return Object.keys(opts).map(function (k) { return k + '=' + encodeURIComponent(opts[k]) }).join('&')
+  }
+
+  var renderCzPresets = function () {
+    var box = $('czPresets')
+    if (!box) return
+    box.innerHTML = ''
+    if (!czPresets.length) { box.innerHTML = '<div class="empty">读取预设…</div>'; return }
+    czPresets.forEach(function (p) {
+      var el = document.createElement('div')
+      el.className = 'cz-preset' + (p.key === czMode ? ' on' : '')
+      var title = document.createElement('div')
+      title.className = 't'
+      title.textContent = p.label
+      if (p.key === czMode) {
+        var on = document.createElement('em')
+        on.textContent = '已选择'
+        title.appendChild(on)
+      }
+      var desc = document.createElement('div')
+      desc.className = 'd'
+      desc.textContent = p.desc
+      var fig = document.createElement('div')
+      fig.className = 'f'
+      fig.textContent = '最长边 ' + p.maxDim + ' · 质量 ' + p.quality + ' · ' + String(p.format).toUpperCase() +
+        ' · 跳过小于 ' + Math.round(p.minBytes / 1024) + ' KB'
+      el.appendChild(title); el.appendChild(desc); el.appendChild(fig)
+      el.onclick = function () {
+        czMode = p.key
+        if ($('czCustom')) $('czCustom').classList.toggle('hidden', czMode !== 'custom')
+        renderCzPresets()
+        void loadCzPlan()
+      }
+      box.appendChild(el)
+    })
+  }
+
+  var renderCzSpeeds = function () {
+    var box = $('czSpeedSeg')
+    if (!box) return
+    box.innerHTML = ''
+    var list = czSpeeds.length ? czSpeeds : [
+      { key: 'fast', label: '快速', concurrency: 4 },
+      { key: 'normal', label: '标准', concurrency: 2 },
+      { key: 'eco', label: '省资源', concurrency: 1 },
+    ]
+    list.forEach(function (item) {
+      var btn = document.createElement('button')
+      btn.type = 'button'
+      btn.textContent = item.label
+      btn.title = item.key === 'fast' ? '并发 ' + item.concurrency + '，压缩级别最低，体积略大'
+        : item.key === 'normal' ? '并发 ' + item.concurrency + '，速度与体积平衡'
+        : '并发 1，压缩级别最高，最慢但体积最小'
+      if (item.key === czSpeed) btn.className = 'on'
+      btn.onclick = function () {
+        czSpeed = item.key
+        renderCzSpeeds()
+        void loadCzPlan()
+      }
+      box.appendChild(btn)
+    })
+  }
+
+  var loadCzPlan = async function () {
+    try {
+      var data = await api('/api/v1/files/compress/plan?' + czQuery())
+      czPresets = data.presets || []
+      czSpeeds = data.speeds || []
+      renderCzPresets()
+      renderCzSpeeds()
+      setText('czTotal', bytes(data.stats.bytes) + ' · ' + data.stats.blobs + ' 个')
+      setText('czCand', bytes(data.stats.candidateBytes) + ' · ' + data.stats.candidates + ' 张')
+      setText('czSaved', data.stats.candidates
+        ? ('≈ ' + bytes(data.estimate.savedBytes) + '（' + Math.round(data.estimate.ratio * 100) + '%）')
+        : '—')
+      var usable = Boolean(data.ffmpeg && data.ffmpeg.available)
+      setText('czMeta', usable ? ('ffmpeg 已就绪 · ' + (data.ffmpeg.version || '').slice(0, 46)) : '未找到 ffmpeg')
+      if ($('czStart')) $('czStart').disabled = !usable || !data.stats.candidates
+      if ($('czHint')) {
+        $('czHint').textContent = usable
+          ? '压缩前会把受影响的附件备份到 data/backups/attachments-*（硬链接，不占额外空间）。只处理图片，文档与压缩包跳过。'
+          : '没有找到 ffmpeg：装一个并确保在 PATH，或设置 RELAY_FFMPEG 指向 ffmpeg 可执行文件。'
+      }
+      czLogLine('方案：' + data.options.label + ' · 速度 ' + (czSpeeds.find(function (x) { return x.key === data.options.speed }) || {}).label + ' · 最长边 ' + data.options.maxDim +
+        ' · 质量 ' + data.options.quality + ' · ' + data.options.format.toUpperCase() +
+        ' · 候选 ' + data.stats.candidates + ' 张 / ' + bytes(data.stats.candidateBytes) +
+        '，预计释放 ' + bytes(data.estimate.savedBytes))
+    } catch (e) {
+      setText('czMeta', '读取失败')
+      czLogLine('读取方案失败：' + e.message, 'warn')
+    }
+  }
+
+  var czPoll = function () {
+    if (czTimer) clearTimeout(czTimer)
+    czTimer = setTimeout(async function () {
+      if (!czJob) return
+      try {
+        var job = await api('/api/v1/files/compress/' + czJob)
+        var pct = job.total ? Math.round((job.done * 100) / job.total) : 0
+        if ($('czProgressWrap')) $('czProgressWrap').classList.remove('hidden')
+        setText('czProgressPct', pct + '%')
+        if ($('czFill')) $('czFill').style.width = Math.min(100, pct) + '%'
+        setText('czProgressText',
+          '处理 ' + job.done + '/' + job.total +
+          ' · 已释放 ' + bytes(job.savedBytes) +
+          ' · 跳过 ' + job.skipped + ' · 失败 ' + job.failed)
+        var log = job.log || []
+        for (var i = czLogSeen; i < log.length; i += 1) {
+          var line = log[i]
+          var cls = /失败|错误/.test(line.text) ? 'warn' : (/完成|备份完成/.test(line.text) ? 'ok' : '')
+          czLogLine(line.text, cls)
+        }
+        czLogSeen = log.length
+        if (job.status === 'running') { czPoll(); return }
+        czJob = ''
+        if ($('czCancel')) $('czCancel').classList.add('hidden')
+        if (job.status === 'done') {
+          toast('压缩完成：释放 ' + bytes(job.savedBytes))
+          czLogLine('任务完成，附件目录与备份已更新', 'ok')
+        } else if (job.status === 'cancelled') {
+          czLogLine('任务已取消', 'warn')
+        } else {
+          czLogLine('任务失败：' + (job.error || '未知错误'), 'warn')
+        }
+        czLogSeen = 0
+        void loadCzPlan()
+        void loadStorage()
+      } catch (e) {
+        czJob = ''
+        czLogLine('查询进度失败：' + e.message, 'warn')
+      }
+    }, 700)
+  }
+
+  var startCz = async function () {
+    if (!czPresets.length) { toast('先读取方案'); return }
+    var opts = czOptions()
+    if (!confirm('按当前方案压缩附件？压缩前会先备份受影响的附件；压缩不可逆，可从备份目录手动恢复。')) return
+    try {
+      var r = await api('/api/v1/files/compress', { method: 'POST', body: JSON.stringify({ options: opts }) })
+      czJob = r.job.id
+      czLogSeen = 0
+      if ($('czCancel')) $('czCancel').classList.remove('hidden')
+      if ($('czProgressWrap')) $('czProgressWrap').classList.remove('hidden')
+      setText('czProgressPct', '0%')
+      setText('czProgressText', '准备中…')
+      if ($('czFill')) $('czFill').style.width = '0%'
+      czPoll()
+    } catch (e) { toast(e.message) }
+  }
+
+  var cancelCz = async function () {
+    if (!czJob) { toast('当前没有任务'); return }
+    try {
+      await api('/api/v1/files/compress/' + czJob + '/cancel', { method: 'POST', body: '{}' })
+      toast('已请求取消，当前文件处理完就停')
+    } catch (e) { toast(e.message) }
+  }
+
   var renderOps = function () {
     var list = $('maintList')
     if (!list) return
@@ -2772,6 +3104,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         detail = '回写 ' + (cp.checkpointed || 0) + ' 页，日志 ' + (cp.log || 0) + ' 页'
       } else if (o.id === 'integrity') {
         detail = '检查结果：' + ((r.result && r.result.integrity_check) || 'ok')
+      } else if (o.id === 'normalize') {
+        detail = '扫描 ' + ((r.result && r.result.scanned) || 0) + ' 个，修结构 ' + ((r.result && r.result.changed) || 0) + ' · 补 id ' + ((r.result && r.result.fixedIds) || 0) + ' · 还原时间 ' + ((r.result && r.result.restoredAt) || 0)
       } else if (o.id === 'prune') {
         detail = '清理变更 ' + ((r.result && r.result.changes) || 0) + ' 条、调用 ' + ((r.result && r.result.calls) || 0) + ' 条'
       }
@@ -4219,7 +4553,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     if (name === 'storage') loadStorage()
     if (name === 'backup') loadBackups()
     if (name === 'audit') loadAudit()
-    if (name === 'maint') renderOps()
+    if (name === 'maint') { renderOps(); void loadCzPlan() }
     if (name === 'dsweb') {
       void loadDsWeb().then(function (status) {
         if (status && (status.accounts || []).length && !dsItems.length) void loadDsLibrary(false)
@@ -4639,6 +4973,17 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     $('dsAutoSave').onclick = function () { void saveDsSchedule() }
     $('dsAsyncSave').onclick = function () { void saveDsAsync() }
     $('dsCancel').onclick = function () { void cancelDsJob() }
+  }
+
+  if ($('czPlan')) {
+    $('czPlan').onclick = function () { void loadCzPlan() }
+    $('czStart').onclick = function () { void startCz() }
+    $('czCancel').onclick = function () { void cancelCz() }
+    $('czDim').oninput = function () { setText('czDimVal', $('czDim').value); scheduleCzPlan() }
+    $('czQuality').oninput = function () { setText('czQualityVal', $('czQuality').value); scheduleCzPlan() }
+    $('czFormat').onchange = function () { void loadCzPlan() }
+    $('czMinKb').onchange = function () { void loadCzPlan() }
+    $('czMinKb').oninput = function () { scheduleCzPlan() }
   }
 
   $('loginBtn').onclick = async function () {

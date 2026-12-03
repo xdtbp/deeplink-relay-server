@@ -12,6 +12,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { config } from './config.mjs'
+import { repairSessions } from './session-repair.mjs'
 import { SecretBox } from './crypto.mjs'
 import { fail, json, log, readJson } from './http.mjs'
 import { readSetting } from './settings.mjs'
@@ -334,10 +335,12 @@ const runJob = async (job, ctx) => {
             } else {
               const localPayload = store.sessionPayload(localRow)?.payload
               store.upsertSessionFromServer(user, remote.id, mergePayloads(localPayload, remote))
+              job.touched.add(remote.id)
               job.merged += 1
             }
           } else {
             store.upsertSessionFromServer(user, remote.id, remote)
+            job.touched.add(remote.id)
             job.imported += 1
           }
         } catch (error) {
@@ -369,6 +372,15 @@ const runJob = async (job, ctx) => {
     if (!job.cancelled) {
       store.touchDsWebSync(user, job.accountId, job.finishedAt)
       LIBRARY.delete(`${user}:${job.accountId}`)
+      // 拉取后兜底：官方原始消息可能缺 id / 顺序错乱，客户端遇到会整条会话判为加载失败
+      try {
+        const repaired = repairSessions(store, user, { ids: [...(job.touched ?? [])] })
+        if (repaired.changed || repaired.fixedIds || repaired.restoredAt) {
+          log.info('dsweb.repair_after_pull', { user, ...repaired })
+        }
+      } catch (error) {
+        log.warn('dsweb.repair_failed', { user, message: error?.message ?? String(error) })
+      }
     }
     log.info('dsweb.pull_done', {
       user,
@@ -414,6 +426,7 @@ const startJob = (ctx, account, { scope = 'ids', items = [], syncMode = 'merge',
     withFiles,
     paceMs,
     concurrency,
+    touched: new Set(),
     status: 'running',
     phase: scope === 'ids' ? 'pulling' : 'listing',
     total: items.length,

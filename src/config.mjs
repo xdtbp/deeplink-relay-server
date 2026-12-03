@@ -163,6 +163,8 @@ export const config = {
     tokenTtlMs: num(process.env.RELAY_FILES_TOKEN_TTL_MS, 30 * 60_000),
     tokenSecret: str(process.env.RELAY_FILES_TOKEN_SECRET),
     maxRefs: num(process.env.RELAY_FILES_MAX_REFS, 4000),
+    /** 附件压缩用的 ffmpeg 路径；空则从 PATH / 常见位置自动探测 */
+    ffmpeg: str(process.env.RELAY_FFMPEG),
   },
 
   backup: {

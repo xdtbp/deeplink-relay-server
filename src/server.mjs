@@ -28,6 +28,7 @@ import { createRouter } from './routes.mjs'
 import { sweepDsh } from './dsh.mjs'
 import { retentionPolicy } from './settings.mjs'
 import { FileArchive } from './files.mjs'
+import { repairSessions } from './session-repair.mjs'
 import { announceUpdate } from './update.mjs'
 import { startDsWebScheduler } from './dsweb-routes.mjs'
 
@@ -344,6 +345,19 @@ const start = async () => {
     setTimeout(() => {
       maybeBackup()
     }, 3000).unref()
+    // 启动后后台自愈一遍历史数据（缺消息 id / 时间被误改），幂等，不阻塞启动
+    setTimeout(() => {
+      for (const user of store.listUsers()) {
+        try {
+          const repaired = repairSessions(store, user.id)
+          if (repaired.changed || repaired.fixedIds || repaired.restoredAt) {
+            log.info('sessions.auto_repair', { user: user.id, ...repaired })
+          }
+        } catch (error) {
+          log.warn('sessions.auto_repair_failed', { user: user.id, message: error?.message ?? String(error) })
+        }
+      }
+    }, 12_000).unref()
     // 检查更新：只读 GitHub 元数据，1.5 秒后跑，避免和启动日志抢屏
     if (config.update.enabled) {
       setTimeout(() => {

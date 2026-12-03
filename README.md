@@ -54,6 +54,7 @@ flowchart LR
 | 导出 | `GET /api/v1/export/deepseek.zip` 官方格式导出（含附件）；`GET /api/v1/sync/export` 分页批量导出（NDJSON 流式） |
 | 语音 | `POST /api/v1/dsweb/voice/asr` 实验接口（16k PCM/WAV），TTS 音色列表查询 |
 | 文件归档 | 内容寻址去重、原子落盘、HMAC 短期票据访问 |
+| 附件压缩 | 维护页内置：均衡 / 极限 / 自定义三档画质 + 快速 / 标准 / 省资源三档速度（并发 4/2/1），WebP 重编码；压缩前自动硬链接备份，支持取消与实时进度 |
 | WebUI | 会话 / 存储 / 备份 / 审计 / 设置 / 官方记录管理，单文件内联、无外部依赖 |
 | 备份 | 每日自动 `VACUUM INTO` 快照，保留 14 份；WebUI 可下载/校验/恢复 |
 | 更新检查 | 只读远端版本元数据，支持 GitHub Release 与自建清单 |
@@ -141,6 +142,7 @@ npm run smoke
 | `RELAY_UPSTREAM` / `RELAY_UPSTREAM_KEY` | 官方 API | 默认上游与其 Key |
 | `RELAY_DATA_DIR` | `./data` | 数据目录 |
 | `RELAY_UPDATE_REPO` | `xdtbp/deeplink-relay-server` | 更新检查仓库 |
+| `RELAY_FFMPEG` | 自动探测 | 附件压缩用的 ffmpeg 路径 |
 | `RELAY_UPDATE_TOKEN` | 空 | 仓库私有时需要的只读 PAT |
 
 **开机自启（Windows）**：

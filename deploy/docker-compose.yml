@@ -3,14 +3,14 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    image: relay-server:2.7.0
-    container_name: relay-server
+    image: deeplink-relay-server:latest
+    container_name: deeplink-relay
     restart: unless-stopped
     ports:
       - "127.0.0.1:8443:8443"
     environment:
       RELAY_PUBLIC_ORIGIN: ${RELAY_PUBLIC_ORIGIN:-}
-      RELAY_NAME: ${RELAY_NAME:-中继服务器}
+      RELAY_NAME: ${RELAY_NAME:-Deeplink Relay}
       RELAY_UPSTREAM: ${RELAY_UPSTREAM:-https://api.deepseek.com}
       RELAY_UPSTREAM_KEY: ${RELAY_UPSTREAM_KEY:-}
       RELAY_SECRET: ${RELAY_SECRET:-}

@@ -13,6 +13,7 @@
 import { createReadStream, existsSync } from 'node:fs'
 import { log } from './http.mjs'
 import { ZipWriter } from './zip-writer.mjs'
+import { normalizeMessages } from './session-shape.mjs'
 
 const safeName = (name) =>
   String(name ?? '')
@@ -27,9 +28,9 @@ const fileIdOf = (file) => {
   return typeof id === 'string' && id.startsWith('file_') ? id : ''
 }
 
-/** 一条服务端消息 → 官方格式的 message（id/parent_id 线性递增） */
-const toDeepSeekMessage = (message, id, parentId, fallbackAt) => {
-  const at = Number(message?.createdAt) || fallbackAt
+/** 一条服务端消息 → 官方格式的 message（id/parent_id 线性递增，时间戳由调用方保证递增） */
+const toDeepSeekMessage = (message, id, parentId, atMs) => {
+  const at = Number(atMs) || Date.now()
   const fragments = []
   let thinking = false
   let search = false
@@ -39,11 +40,14 @@ const toDeepSeekMessage = (message, id, parentId, fallbackAt) => {
       fragments.push({ type: 'REQUEST', content: message.content })
     }
     const files = []
+    let externalIndex = 0
     for (const file of message.files ?? []) {
       const fileId = fileIdOf(file)
-      if (!fileId) continue
+      // 没有本地归档 id 的附件（上传未完成）：仍保留 FILE 元数据，
+      // 让消息不至于变成空片段；没有 export_path，导入端会跳过该附件
+      const id = fileId || `file-external-${externalIndex++}`
       files.push({
-        id: fileId,
+        id,
         file_name: String(file.name ?? '附件').slice(0, 160),
         file_size: Number(file.size ?? 0) || 0,
         token_usage: null,
@@ -51,11 +55,26 @@ const toDeepSeekMessage = (message, id, parentId, fallbackAt) => {
         is_image: Boolean(file.isImage ?? file.kind === 'image'),
         width: Number(file.width ?? 0) || null,
         height: Number(file.height ?? 0) || null,
+        export_path: null,
         _fileId: fileId,
       })
     }
     if (files.length) fragments.push({ type: 'FILE', files })
-    return { message: { id, parent_id: parentId, role: 'USER', status: 'FINISHED', inserted_at: iso(at), fragments }, assets: files }
+    // 没有任何内容的提问也要保留一条 REQUEST：官方要求 USER/ASSISTANT 严格交替，
+    // 直接丢掉会让前后两条同角色相邻，整条会话被判为「消息树分支无效」
+    if (!fragments.length) fragments.push({ type: 'REQUEST', content: '' })
+    return {
+      message: {
+        id, parent_id: parentId, role: 'USER', status: 'FINISHED',
+        // 官方校验器对 USER 也要求这三个字段（缺失会整条会话判为无效）
+        thinking_enabled: false,
+        search_enabled: false,
+        accumulated_token_usage: 0,
+        inserted_at: iso(at),
+        fragments,
+      },
+      assets: files,
+    }
   }
 
   const blocks = Array.isArray(message?.blocks) ? message.blocks : []
@@ -70,6 +89,10 @@ const toDeepSeekMessage = (message, id, parentId, fallbackAt) => {
   }
 
   let hasTextBlock = false
+  // 没有 blocks 但有 content 的旧数据：补一个 RESPONSE，避免导出空消息
+  if (!blocks.length && typeof message?.content === 'string' && message.content) {
+    blocks.push({ type: 'text', text: message.content })
+  }
   for (const block of blocks) {
     if (!block || typeof block !== 'object') continue
     if (block.type === 'text' && block.text) {
@@ -113,7 +136,8 @@ const toDeepSeekMessage = (message, id, parentId, fallbackAt) => {
   if (!hasTextBlock && typeof message?.content === 'string' && message.content) {
     fragments.push({ type: 'RESPONSE', content: message.content })
   }
-  if (!fragments.length) return { message: null, assets: [] }
+  // 空回答同样保留一条空 RESPONSE，避免破坏交替结构
+  if (!fragments.length) fragments.push({ type: 'RESPONSE', content: String(message?.content ?? '') })
 
   return {
     message: {
@@ -133,14 +157,20 @@ const toDeepSeekMessage = (message, id, parentId, fallbackAt) => {
 
 /** 构造单条会话的官方 JSON + 需要落进 zip 的附件清单 */
 export const buildDeepSeekSession = (payload, metaById) => {
-  const messages = Array.isArray(payload?.messages) ? payload.messages : []
+  // 导出前一定规整：官方客户端只接受「提问在前」的线性链，顺序错或重复会整包导入失败
+  const messages = normalizeMessages(payload?.messages)
   const sessionKey = safeName(payload?.id || 'session')
   const baseAt = Number(payload?.createdAt) || Date.now()
   const assets = []
   const out = []
   let parentId = null
+  let lastMs = 0
   messages.forEach((message, index) => {
-    const result = toDeepSeekMessage(message, index + 1, parentId, baseAt + index)
+    // inserted_at 必须在会话内严格递增：个别消息的时间戳本来就不对（回答比提问还早），
+    // 客户端导入时可能按时间校验，这里统一捋顺
+    const atMs = Math.max(Number(message?.createdAt) || baseAt + index, lastMs + 1)
+    lastMs = atMs
+    const result = toDeepSeekMessage(message, index + 1, parentId, atMs)
     if (!result.message) return
     for (const file of result.assets) {
       const meta = metaById.get(file._fileId)

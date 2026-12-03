@@ -586,6 +586,34 @@ x-request-id, idempotency-key
 
 `limit` 默认 `100`，最大 `5000`，按上传时间倒序。此前固定返回 100 条，附件多于 100 个时列表不完整。
 
+### 修复会话结构（维护操作）
+
+`POST /web/maintenance { "action": "normalize" }`：扫描当前用户的全部会话，把「回答跑到提问前面」
+「同一回答存了两条」这类坏合并数据整理成「提问 → 回答」，只改结构不改文字；同时给缺少字符串 `id` 的消息补齐 id
+（客户端遇到无 id 消息会整条会话判为加载失败），并用 `payload.updatedAt` 还原被误改成当前时间的 `updated_at`。
+结果：`{ scanned, changed, fixedIds, restoredAt }`。该自愈会在**每次官方记录拉取结束后**对本次涉及的会话自动执行，并在**服务启动 12 秒后**对全部会话兜底执行一次（幂等，不阻塞启动）。
+
+官方客户端只接受「首条为 USER、parent_id 成链、片段非空」的会话，坏结构的会话会让导入整包失败；
+导出与 `mergePayloads` 现在都会自动规整，存量数据用这个按钮修一次即可。
+
+
+维护页的图片重编码，仅管理员可用，依赖外部 ffmpeg（`RELAY_FFMPEG` 或 PATH）。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/v1/files/compress/plan?mode=balanced&speed=normal` | 扫描候选与体积预估 |
+| `POST` | `/api/v1/files/compress` | 开始压缩，body：`{ "options": { "mode": "balanced" } }` |
+| `GET` | `/api/v1/files/compress/:id` | 进度、释放字节、日志 |
+| `POST` | `/api/v1/files/compress/:id/cancel` | 请求取消 |
+| `GET` | `/api/v1/files/compress/backups` | 附件备份目录列表 |
+
+- 画质预设：`balanced`（最长边 1920 / 质量 80）、`extreme`（1280 / 62）、`custom`（`maxDim` 320–4096、`quality` 30–95、`format` webp|jpeg、`minBytes`）。
+- 速度档位 `speed`：`fast`（并发 4、压缩级别 1）、`normal`（并发 2、级别 4）、`eco`（并发 1、级别 6）；并发数不超过 CPU 核数，单个 ffmpeg 的线程数按「核数 ÷ 并发」分配。实测 71MB / 10 张：快速约 0.9s、标准约 1.9s、省资源约 4.4s，释放体积基本相同。
+- 只处理 PNG / JPEG / WebP / BMP；GIF 可能带动画，跳过；输出收益不足 2% 时保留原图。
+- 压缩前把受影响的 blob 硬链接到 `data/backups/attachments-<时间>/`，并写 `manifest.json`（含原 sha、体积、MIME），不占额外空间。
+- 替换顺序：写新 blob → 更新 `app_files` 同 sha 的全部引用 → 无引用后删旧 blob；中途失败最多留下孤儿文件。
+- 同一时间只允许一个压缩任务，任务结果保留 30 分钟。
+
 ### `GET /api/v1/export/deepseek.zip`（导出官方格式）
 
 把当前用户的全部会话导出成 DeepSeek 官方客户端可导入的 `deepseek_data-YYYY-MM-DD.zip`（format v3）：
@@ -1480,6 +1508,8 @@ await relayFetch(server, '/api/v1/sync/ack', {
 ---
 
 ## 13. 版本与变更
+
+- `v2.15.0`：新增**附件压缩**（维护页，均衡/极限/自定义，WebP 重编码，压缩前硬链接备份，进度与取消）；仪表盘时间轴改为「MM/DD HH:MM」并按分桶边界对齐，1h/24h/3d 的起止窗口直接显示在 KPI 副标题；附件压缩支持快速 / 标准 / 省资源三档速度；新增维护操作「修复会话结构」，导出与官方合并都会自动把消息规整成「提问 → 回答」并合并重复回答（官方客户端对坏结构会整包解析失败）。
 
 - `v2.14.2`：README 增加项目简介；清理遗留的一次性截图脚本（含本机绝对路径），发布流程支持删除远端多余文件。
 

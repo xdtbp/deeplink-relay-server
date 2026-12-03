@@ -487,6 +487,29 @@ export class Store {
     return this.#stmt('SELECT DISTINCT user_id FROM app_files WHERE id = ?').all(id).map((r) => r.user_id)
   }
 
+  /** 附件压缩：按 sha 聚合出物理 blob 的引用情况 */
+  listBlobStats() {
+    return this.#stmt(
+      `SELECT sha256, MIN(mime) AS mime, MAX(is_image) AS is_image, MAX(size) AS size,
+              COUNT(*) AS refs, COUNT(DISTINCT user_id) AS users
+       FROM app_files WHERE deleted = 0 GROUP BY sha256`
+    ).all()
+  }
+
+  /** 压缩后替换某个 sha 的全部引用（内容变了，哈希与体积一起更新） */
+  updateAppFileBlob(oldSha, newSha, size, mime) {
+    return this.#write(() =>
+      this.#stmt(
+        `UPDATE app_files SET sha256 = ?, storage_key = ?, size = ?, mime = ?
+         WHERE sha256 = ? AND deleted = 0`
+      ).run(newSha, newSha, size, mime, oldSha).changes
+    )
+  }
+
+  countAppFilesBySha(sha) {
+    return this.#stmt('SELECT COUNT(*) AS c FROM app_files WHERE sha256 = ?').get(sha)?.c ?? 0
+  }
+
   listAppFiles(userId, limit = 100) {
     const n = Math.min(5000, Math.max(1, Number(limit) || 100))
     return this.#stmt(
@@ -1518,15 +1541,16 @@ export class Store {
    *  - 删除不丢数据：payload 原样保留并打 deleted_at，进入回收站，可在保留期内恢复；
    *  - 以最新为准：拒绝「更旧的 updatedAt 覆盖更新的服务端内容」，返回 current 供客户端采纳。
    */
-  #upsert(userId, id, { baseRev, updatedAt, deleted, payload }) {
+  #upsert(userId, id, { baseRev, updatedAt, deleted, payload, force = false }) {
     const current = this.getSession(userId, id)
     const currentRev = current ? current.rev : 0
     const at = clampTime(updatedAt)
     // 服务端更新时间更晚，且客户端没有基于最新 rev：交还给客户端，避免旧数据覆盖新数据
-    if (current && Number(baseRev) !== currentRev) {
+    // force 仅用于服务端自维护（修复消息 id / 还原被误改的 updated_at），不经过客户端入口
+    if (!force && current && Number(baseRev) !== currentRev) {
       return { conflict: true, current }
     }
-    if (current && at < Number(current.updated_at) && !deleted) {
+    if (!force && current && at < Number(current.updated_at) && !deleted) {
       return { conflict: true, current }
     }
     const rev = currentRev + 1
