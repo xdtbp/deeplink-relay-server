@@ -17,6 +17,8 @@ const SERVICE_RULES = [
   { service: 'server-tool-image-search', test: (p) => p.includes('/tools/image_search') || p.includes('/tools/image-search') },
 ]
 
+import { MODEL_FLASH, MODEL_PRO } from './upstream-model.mjs'
+
 /**
  * 对话模型归一化：把上游返回的具体模型名收敛到看板上的两类。
  * 未命中就原样保留，保证新模型也能出现在图表里，不会凭空消失。
@@ -24,8 +26,8 @@ const SERVICE_RULES = [
 export const normalizeModel = (raw) => {
   const name = String(raw ?? '').trim().toLowerCase()
   if (!name) return ''
-  if (/flash|chat|v3/.test(name)) return 'deepseek-flash'
-  if (/pro|reasoner|v4/.test(name)) return 'deepseek-v4-pro'
+  if (/flash|chat|v3/.test(name)) return MODEL_FLASH
+  if (/pro|reasoner|v4/.test(name)) return MODEL_PRO
   return name.slice(0, 64)
 }
 

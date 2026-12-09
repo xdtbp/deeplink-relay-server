@@ -83,7 +83,7 @@ export const SETTING_DEFS = [
     min: 1,
     max: 8,
     unit: '条',
-    hint: '同时向官方请求几条会话；出现 429 时调小',
+    hint: '同时向官方请求几条会话；和上面的间隔一起决定节奏，出现 429 优先降到 1',
   },
   {
     key: 'dswebIntervalMs',
@@ -94,7 +94,7 @@ export const SETTING_DEFS = [
     min: 0,
     max: 10000,
     unit: 'ms',
-    hint: '每条会话之间的等待时间；官方限流时调大',
+    hint: '非异步拉取时，每处理完一条会话停顿这么久（并发 2 时约每秒 3–5 条请求）；出现 429 就调大，建议 600–1000',
   },
 
 

@@ -157,4 +157,3 @@ export const cachedSessionText = (key, build) => {
 }
 
 /** 测试 / 诊断用：当前缓存状态 */
-export const searchCacheStats = () => ({ entries: CACHE.size, chars: cachedChars, limit: CACHE_LIMIT })

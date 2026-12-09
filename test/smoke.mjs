@@ -182,8 +182,14 @@ const main = async () => {
     return '403'
   })
 
-  await expect('代理透传上游（无 Key 预期 401）', async () => {
+  await expect('模型列表本地应答（无需 Key）', async () => {
     const r = await call('/api/v1/proxy/models')
+    assert(r.status === 200 && r.data.object === 'list', `status=${r.status}`)
+    return `status=${r.status} / ${r.data.data.length} 个模型`
+  })
+
+  await expect('代理透传上游（无 Key 预期 401）', async () => {
+    const r = await call('/api/v1/proxy/user/balance')
     assert([401, 403, 502].includes(r.status), `status=${r.status}`)
     return `status=${r.status}`
   })
@@ -246,37 +252,20 @@ const main = async () => {
     return `${r.data.accounts.length} 个`
   })
 
-  await expect('管理员用户列表', async () => {
+  await expect('多用户接口已下线（v2.17.0）', async () => {
+    // v2.17.0 起只保留单一管理员：/api/v1/users 系列移除（见 docs/API.md 更新日志④）
     const r = await call('/api/v1/users')
-    assert(r.status === 200 && r.data.users.length >= 1, `status=${r.status}`)
-    return `${r.data.users.length} 个`
+    assert(r.status === 404, `status=${r.status}`)
+    return '404 as expected'
   })
 
-  await expect('非管理员不能读写上游（RBAC）', async () => {
-    const adminToken = token
-    const username = `viewer${String(Date.now()).slice(-8)}`
-    const created = await call('/api/v1/users', {
+  await expect('多用户创建接口已下线（v2.17.0）', async () => {
+    const r = await call('/api/v1/users', {
       method: 'POST',
-      body: { username, password: 'viewer-pass-123' },
+      body: { username: 'viewer-x', password: 'viewer-pass-123' },
     })
-    assert(created.status === 201, `create status=${created.status}`)
-    const loginViewer = await call('/api/v1/auth/login', {
-      method: 'POST',
-      auth: false,
-      body: { username, password: 'viewer-pass-123', device: 'viewer' },
-    })
-    assert(loginViewer.status === 200 && loginViewer.data.token, 'viewer login failed')
-    token = loginViewer.data.token
-    const read = await call('/api/v1/upstreams')
-    const write = await call('/api/v1/upstreams', {
-      method: 'POST',
-      body: { name: 'viewer-try', baseUrl: 'https://api.deepseek.com' },
-    })
-    token = adminToken
-    await call(`/api/v1/users/${encodeURIComponent(created.data.user.id)}`, { method: 'DELETE' })
-    assert(read.status === 403, `read status=${read.status}`)
-    assert(write.status === 403 && write.data.code === 'forbidden', `write status=${write.status}`)
-    return 'read 403 / write 403'
+    assert(r.status === 404, `create status=${r.status}`)
+    return '404 as expected'
   })
 
   await expect('WebUI 生成令牌', async () => {
@@ -376,9 +365,9 @@ const main = async () => {
         auth: false,
         body: { username: USERNAME, password: PASSWORD },
       })
-      const r = await call('/api/v1/users', {
+      const r = await call('/web/tokens', {
         method: 'POST',
-        body: { username: 'csrf-test', password: '12345678' },
+        body: { name: 'csrf-test' },
         headers: { origin: 'http://127.0.0.1:9999' },
       })
       assert(r.status === 403 && r.data.code === 'csrf_blocked', `status=${r.status} ${JSON.stringify(r.data)}`)

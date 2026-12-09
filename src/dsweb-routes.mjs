@@ -223,6 +223,10 @@ const withFileLock = (userId, task) => {
 const archiveRemoteFiles = async (ctx, job, payload) => {
   const store = ctx.store
   const archive = ctx.files
+  const pending = (payload?.messages ?? []).reduce((sum, message) => sum + (message?.files?.length ?? 0), 0)
+  job.fileTotal = pending
+  job.fileDone = 0
+  if (pending) job.step = '下载附件 0/' + pending
   for (const message of payload?.messages ?? []) {
     for (const file of message?.files ?? []) {
       const remoteId = String(file?.remoteId || file?.id || '')
@@ -286,9 +290,14 @@ const archiveRemoteFiles = async (ctx, job, payload) => {
         }
       } finally {
         delete file.signedPath
+        job.fileDone += 1
+        if (pending) job.step = '下载附件 ' + Math.min(job.fileDone, pending) + '/' + pending
       }
     }
   }
+  job.fileDone = 0
+  job.fileTotal = 0
+  job.step = '整理会话'
 }
 
 /** 任务里只存了 token 的临时引用，避免把明文令牌挂在长生命周期的 job 上 */
@@ -324,6 +333,9 @@ const runJob = async (job, ctx) => {
       while (index < job.items.length && !job.cancelled) {
         const item = job.items[index++]
         job.current = item.id
+        job.currentTitle = item.title || item.id
+        job.nextAt = 0
+        job.step = '读取会话'
         try {
           const remote = await fetchRemoteConversation(token, item.id)
           if (item.targetId && item.targetId !== remote.id) remote.id = item.targetId
@@ -352,7 +364,13 @@ const runJob = async (job, ctx) => {
           if (job.errors.length < 30) job.errors.push(`${item.id}: ${error?.message ?? String(error)}`)
         } finally {
           job.done += 1
-          if (!job.cancelled && job.paceMs > 0) await sleep(job.paceMs)
+          if (!job.cancelled && job.paceMs > 0) {
+            job.step = '等待 ' + Math.round(job.paceMs / 1000) + ' 秒'
+            job.nextAt = Date.now() + job.paceMs
+            await sleep(job.paceMs)
+            job.nextAt = 0
+          }
+          if (job.step === '等待 ' + Math.round(job.paceMs / 1000) + ' 秒') job.step = ''
         }
       }
     }
@@ -441,6 +459,11 @@ const startJob = (ctx, account, { scope = 'ids', items = [], syncMode = 'merge',
     errors: [],
     fileErrors: [],
     current: '',
+    currentTitle: '',
+    step: '',
+    fileDone: 0,
+    fileTotal: 0,
+    nextAt: 0,
     startedAt: Date.now(),
     finishedAt: 0,
     cancelled: false,
@@ -474,6 +497,12 @@ const jobView = (job) => ({
   fileFailed: job.fileFailed,
   fileSkipped: job.fileSkipped,
   current: job.current,
+  currentTitle: job.currentTitle,
+  step: job.step,
+  fileDone: job.fileDone,
+  fileTotal: job.fileTotal,
+  // 异步排队时下一条还要等多久（毫秒），前端用这个显示倒计时
+  nextInMs: job.nextAt ? Math.max(0, job.nextAt - Date.now()) : 0,
   errors: job.errors,
   fileErrors: job.fileErrors,
   startedAt: job.startedAt,
@@ -514,7 +543,7 @@ const drainQueue = async (ctx) => {
   if (Date.now() < waitUntil) return
   QUEUE.shift()
   const prefs = ctx.store.getDsWebPrefs(next.userId)
-  const pace = Number(prefs?.async_interval_sec) || 120
+  const pace = Number(prefs?.async_interval_sec) || 1
   startJob(ctx, account, {
     scope: next.scope,
     items: next.items,
@@ -568,7 +597,7 @@ export const handleDsWeb = async (req, res, url, ctx, auth) => {
       queue: queueView(userId),
       async: (() => {
         const prefs = store.getDsWebPrefs(userId)
-        return { enabled: Boolean(prefs?.async_enabled), intervalSec: Number(prefs?.async_interval_sec) || 120 }
+        return { enabled: Boolean(prefs?.async_enabled), intervalSec: Number(prefs?.async_interval_sec) || 1 }
       })(),
     })
     return
@@ -648,11 +677,11 @@ export const handleDsWeb = async (req, res, url, ctx, auth) => {
   if (url.pathname === '/api/v1/dsweb/async' && (req.method === 'GET' || req.method === 'PUT')) {
     if (req.method === 'GET') {
       const prefs = store.getDsWebPrefs(userId)
-      json(req, res, 200, { enabled: Boolean(prefs?.async_enabled), intervalSec: Number(prefs?.async_interval_sec) || 120 })
+      json(req, res, 200, { enabled: Boolean(prefs?.async_enabled), intervalSec: Number(prefs?.async_interval_sec) || 1 })
       return
     }
     const body = await readJson(req, config.maxBody.json)
-    const intervalSec = Math.min(3600, Math.max(1, Math.round(Number(body?.intervalSec) || 120)))
+    const intervalSec = Math.min(3600, Math.max(1, Math.round(Number(body?.intervalSec) || 1)))
     store.saveDsWebPrefs(userId, { enabled: Boolean(body?.enabled), intervalSec })
     store.audit(userId, 'dsweb.async', userId, `${body?.enabled ? 'on' : 'off'} / ${intervalSec}s`, '')
     json(req, res, 200, { enabled: Boolean(body?.enabled), intervalSec })
@@ -673,7 +702,7 @@ export const handleDsWeb = async (req, res, url, ctx, auth) => {
       queue: queueView(userId),
       async: (() => {
         const prefs = store.getDsWebPrefs(userId)
-        return { enabled: Boolean(prefs?.async_enabled), intervalSec: Number(prefs?.async_interval_sec) || 120 }
+        return { enabled: Boolean(prefs?.async_enabled), intervalSec: Number(prefs?.async_interval_sec) || 1 }
       })(),
     })
     return
@@ -810,7 +839,7 @@ export const handleDsWeb = async (req, res, url, ctx, auth) => {
     const prefs = store.getDsWebPrefs(userId)
     const asyncEnabled = Boolean(prefs?.async_enabled)
     const firstPull = !Number(account.row.last_sync_at)
-    const paceSec = Math.max(1, Number(prefs?.async_interval_sec) || 120)
+    const paceSec = Math.max(1, Number(prefs?.async_interval_sec) || 1)
     const asyncPace = asyncEnabled && firstPull
 
     const syncMode = body?.mode === 'new' ? 'new' : 'merge'
@@ -864,7 +893,14 @@ export const handleDsWeb = async (req, res, url, ctx, auth) => {
     }
 
     if (ACTIVE.has(account.id) || activeJobForUser(userId)) {
-      fail(req, res, 409, 'busy', '已有拉取任务在运行')
+      const running = activeJobForUser(userId)
+      json(req, res, 409, {
+        error: '已有拉取任务在运行',
+        code: 'busy',
+        job: running?.id ?? '',
+        total: running?.total ?? 0,
+        done: running?.done ?? 0,
+      })
       return
     }
     const job = startJob(ctx, account, {

@@ -125,6 +125,7 @@ export const publicAccount = (row) => {
     id: row.id,
     name: row.name,
     status: row.status,
+    disabled: Boolean(row.disabled),
     isDefault: Boolean(row.is_default),
     profile,
     hasToken: Boolean(row.token_enc),

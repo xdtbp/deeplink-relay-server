@@ -151,14 +151,10 @@
 | `POST` | `/api/v1/backups/:name/verify` | 校验备份完整性 |
 | `DELETE` | `/api/v1/backups/:name` | 删除备份 |
 
-## 10. 用户管理（管理员）— 4 个
+## 10. 用户管理（v2.17.0 起已下线）
 
-| 方法 | 路径 | 用途 |
-| --- | --- | --- |
-| `GET` | `/api/v1/users` | 列出用户 |
-| `POST` | `/api/v1/users` | 新增用户 |
-| `PATCH` | `/api/v1/users/:id` | 改密码/停用/切换管理员 |
-| `DELETE` | `/api/v1/users/:id` | 删除用户 |
+> 多用户已移除：只保留初始化时创建的唯一管理员。`/api/v1/users`、`/api/v1/users/:id` 全部不再提供，请求返回 `404 not_found`。
+> 管理员自身的改密码/个人资料走 `/api/v1/auth/*` 与 `/api/v1/identity`。
 
 ## 11. 统计与诊断 — 3 个
 

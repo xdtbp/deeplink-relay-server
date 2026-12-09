@@ -1,6 +1,6 @@
 {
   "name": "deeplink-relay-server",
-  "version": "2.15.0",
+  "version": "2.18.0",
   "private": true,
   "type": "module",
   "description": "deeplink-relay-server：DeepSeek 私人生态的中继层——全接口转发 + 多端会话同步 + DSH 账号托管 + 官方记录同步 + WebUI",
@@ -37,7 +37,19 @@
     "test:compress": "node test/compress-test.mjs",
     "test:shape": "node test/session-shape-test.mjs",
     "test:roundtrip": "node test/export-roundtrip-test.mjs",
-    "test:repair": "node test/session-repair-test.mjs"
+    "test:repair": "node test/session-repair-test.mjs",
+    "test:dsh-off": "node test/dsh-disable-test.mjs",
+    "test:models": "node test/models-test.mjs",
+    "test:routes": "node test/routes-test.mjs",
+    "test:model-name": "node test/model-name-test.mjs",
+    "test:lane": "node test/ds-lane-test.mjs",
+    "test:ops": "node test/ops-test.mjs",
+    "test:audit": "node test/audit-test.mjs",
+    "test:title": "node test/session-title-test.mjs",
+    "test:mirror": "node test/mirror-test.mjs",
+    "test:transcribe": "node test/transcribe-e2e-test.mjs",
+    "test:self": "node test/self-check-test.mjs",
+    "test:up-balance": "node test/upstream-balance-test.mjs"
   },
   "dependencies": {
     "argon2": "^0.41.1"

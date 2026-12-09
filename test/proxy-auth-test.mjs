@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 代理凭据选择单元测试：不连真实上游，只检查最终发给上游的鉴权头。
  * 覆盖：自动默认 DSH、客户端 Key、profile Key、显式 x-relay-dsh、relay 令牌不外泄。
  */
@@ -43,6 +43,13 @@ const makeStore = ({ profileKey = '', dshToken = 'dsh-token-123', hasDsh = true 
   decryptDshToken: () => dshToken,
   recordCall() {},
   touchDsh() {},
+  // proxy 路由 v2.13+ 会先做「来源编排 / DS 独立路线」判定，真实 Store 提供以下方法；
+  // 本单元测试用最小 stub 保持与其签名一致，避免 handleProxy 在编排阶段崩溃。
+  getUpstream: () => null,
+  listAllUpstreams: () => [],
+  listUpstreamRoutes: (userId, capability) => (capability ? [] : { chat: [], files: [], search: [], speech: [] }),
+  listDsWebCandidates: () => [],
+  getUpstreamDsLane: () => null,
 })
 
 let captured = null
@@ -119,3 +126,5 @@ main().catch((error) => {
   console.error('CRASH', error)
   process.exit(1)
 })
+
+

@@ -29,6 +29,8 @@ import { sweepDsh } from './dsh.mjs'
 import { retentionPolicy } from './settings.mjs'
 import { FileArchive } from './files.mjs'
 import { repairSessions } from './session-repair.mjs'
+import { createDshBalanceTimer } from './dsh-balance.mjs'
+import { createUpstreamBalanceTimer } from './upstream-balance.mjs'
 import { announceUpdate } from './update.mjs'
 import { startDsWebScheduler } from './dsweb-routes.mjs'
 
@@ -164,13 +166,15 @@ server.on('error', (error) => {
 /* ------------------------------------------------------------------ 维护 */
 
 const maybeBackup = () => {
-  if (!config.backup.intervalHours) return null
+  const policy = store.getBackupPolicy()
+  if (!policy.enabled) return null
   try {
-    const latest = store.listBackups()[0]
+    // 只看自动备份：手动备份不计入间隔，也不会被清理
+    const latest = store.listBackups().find((item) => !item.manual)
     const age = latest ? Date.now() - latest.createdAt : Number.POSITIVE_INFINITY
-    if (age < config.backup.intervalHours * 3600_000) return null
+    if (age < policy.intervalHours * 3600_000) return null
     const backup = store.backup()
-    const pruned = store.pruneBackups(config.backup.keep)
+    const pruned = store.pruneAutoBackups(policy.keep)
     // 附件原件一起镜像，否则换机恢复会丢图片
     let blobs = null
     try {
@@ -345,6 +349,8 @@ const start = async () => {
     setTimeout(() => {
       maybeBackup()
     }, 3000).unref()
+    createDshBalanceTimer(store)
+    createUpstreamBalanceTimer(store)
     // 启动后后台自愈一遍历史数据（缺消息 id / 时间被误改），幂等，不阻塞启动
     setTimeout(() => {
       for (const user of store.listUsers()) {

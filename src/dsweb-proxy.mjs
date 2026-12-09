@@ -9,6 +9,9 @@
  */
 import { randomUUID } from 'node:crypto'
 import { config } from './config.mjs'
+import { fetchRemoteConversation } from './dsweb.mjs'
+import { parseRequestMessages, sessionIdOf, transcribe } from './transcript.mjs'
+import { cleanSessionTitle } from './session-title.mjs'
 import { log } from './http.mjs'
 import { solveChallenge } from './dsweb-pow.mjs'
 
@@ -37,7 +40,7 @@ const webPost = async (token, path, body, extra = {}) => {
   return { res, text, json }
 }
 
-const QUOTA_RE = /(限额|上限|额度|次数|频率|过于频繁|稍后再试|rate.?limit|too many|quota|exceeded)/i
+const QUOTA_RE = /(限额|上限|额度|次数|频率|过于频繁|稍后再试|rate.?limit|too many|quota|exceeded|server is busy|usage limit|limit reached|insufficient)/i
 const webError = (message, { status = 0, code = '' } = {}) => {
   const error = new Error(message)
   error.status = status
@@ -59,9 +62,6 @@ const createSession = async (token) => {
   if (!id) throw webError(json?.data?.biz_msg || json?.msg || '创建 Web 会话失败', { code: json?.data?.biz_code })
   return id
 }
-
-const deleteSession = (token, id) =>
-  webPost(token, '/api/v0/chat_session/delete', { chat_session_id: id }).catch(() => {})
 
 /* ------------------------------------------------------------ 消息解析 */
 
@@ -97,16 +97,19 @@ const imagesOfContent = (content) => {
   return images
 }
 
-export const buildPrompt = (messages, system) => {
-  const lines = []
-  if (system) lines.push(`[系统]\n${system}`)
+/**
+ * 直接发送用户原话：不加系统提示、不加「用户：/助手：」标签。
+ * 单轮就是原文；多轮按自然顺序用空行分隔（网页侧看起来和真人粘贴的历史一样）。
+ */
+export const buildPrompt = (messages) => {
+  const parts = []
   for (const message of messages) {
-    const role = message?.role === 'assistant' ? '助手' : message?.role === 'system' ? '系统' : '用户'
+    // system 不进 prompt：网页版没有独立系统角色，硬塞标签反而更像机器人
+    if (message?.role === 'system') continue
     const text = textOfContent(message?.content)
-    if (text) lines.push(`${role}：${text}`)
+    if (text) parts.push(text)
   }
-  let prompt = lines.join('\n\n') || '你好'
-  // Web 侧没有独立 system 角色，统一塞进对话开头即可
+  let prompt = parts.join('\n\n') || '你好'
   if (prompt.length > 60000) prompt = prompt.slice(-60000)
   return prompt
 }
@@ -322,7 +325,7 @@ const openSse = (res) => {
 }
 
 /** 入口：body 已解析，path 决定协议 */
-export const handleDsWebChat = async ({ req, res, store, userId, token, path, body, accountId = '', accountName = '' }) => {
+export const handleDsWebChat = async ({ req, res, store, userId, token, path, body, accountId = '', accountName = '', origin = '' }) => {
   const anthropic = path.includes('/messages')
   const model = String(body?.model ?? 'deepseek-web')
   const stream = Boolean(body?.stream)
@@ -334,13 +337,69 @@ export const handleDsWebChat = async ({ req, res, store, userId, token, path, bo
     (Array.isArray(body?.tools) && body.tools.some((tool) => /search/i.test(String(tool?.type ?? tool?.name ?? ''))))
   )
   const messages = Array.isArray(body?.messages) ? body.messages : []
-  const system = anthropic ? textOfContent(body?.system) : textOfContent(messages.find((m) => m?.role === 'system')?.content)
+  // 原样发送用户消息：system 不注入，历史也不加角色标签
   const chatMessages = anthropic ? messages : messages.filter((m) => m?.role !== 'system')
-  const prompt = buildPrompt(chatMessages, system)
+  const prompt = buildPrompt(chatMessages)
+  const parsedMessages = parseRequestMessages(JSON.stringify(body ?? {}))
   const images = collectImages(messages)
   const sessionId = await createSession(token)
   const created = Date.now()
+  // 本次响应的 id：流式与非流式的每一帧都要用，删掉会直接让客户端收到「id is not defined」
   const id = `chatcmpl-${randomUUID().replace(/-/g, '').slice(0, 20)}`
+
+  /**
+   * 抄写本地会话：**先落库**（标题用首句兜底），再后台补网页生成的标题。
+   * 之前是「先等网页标题再落库」，网页标题接口慢/超时时整条会话都写不进来，
+   * 表现就是客户端必须手动上传。
+   */
+  const mirror = (result) => {
+    const clientSessionId = sessionIdOf(req)
+    if (!clientSessionId) {
+      log.info('dsweb.mirror_skip', { reason: 'no_session_id' })
+      return
+    }
+    if (!parsedMessages.length) {
+      log.info('dsweb.mirror_skip', { reason: 'no_messages', session: clientSessionId })
+      return
+    }
+    try {
+      const written = transcribe(store, {
+        userId,
+        sessionId: clientSessionId,
+        messages: parsedMessages,
+        reply: result?.text ?? '',
+        thinking: result?.thinking ?? '',
+        title: '',
+        startedAt: created,
+        origin,
+      })
+      log.info('dsweb.mirror_written', {
+        session: clientSessionId,
+        messages: parsedMessages.length,
+        skipped: written === null,
+      })
+    } catch (error) {
+      log.warn('dsweb.mirror_failed', { message: error?.message ?? String(error) })
+      return
+    }
+    // 标题后续补：拿不到也不影响会话已经落库
+    void (async () => {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const remote = await fetchRemoteConversation(token, sessionId)
+          const value = cleanSessionTitle(String(remote?.title ?? ''))
+          if (value && !/^(新对话|新会话|新的对话|new chat)$/i.test(value)) {
+            const renamed = store.renameSession(userId, clientSessionId, value, origin)
+            if (renamed) log.info('dsweb.mirror_title', { session: clientSessionId, title: renamed })
+            return
+          }
+        } catch {
+          /* 网页标题还没生成或接口抖动，稍后再试一次 */
+        }
+        await new Promise((resolve) => setTimeout(resolve, 800))
+      }
+    })()
+  }
 
   try {
     const refFileIds = images.length ? await uploadImages(token, images) : []
@@ -419,6 +478,7 @@ export const handleDsWebChat = async ({ req, res, store, userId, token, path, bo
         res.write('data: [DONE]\n\n')
       }
       res.end()
+      void mirror(result)
       return
     }
 
@@ -441,7 +501,9 @@ export const handleDsWebChat = async ({ req, res, store, userId, token, path, bo
         usage: { prompt_tokens: 0, completion_tokens: result.usage || 0, total_tokens: result.usage || 0 },
       }))
     }
+    void mirror(result)
   } finally {
-    void deleteSession(token, sessionId)
+    // 保留云端会话：这样官方历史里能看到通过中继产生的对话，也能被「数据同步」拉回来。
+    // 之前会立刻删除，导致反代记录在云端完全不存在。
   }
 }

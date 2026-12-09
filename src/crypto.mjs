@@ -43,11 +43,6 @@ export const randomToken = (prefix = '', bytes = 32) => `${prefix}${b64url(rando
 export const sha256 = (value) => createHash('sha256').update(value).digest('hex')
 
 /** 同一个字符串，长度不同也走常量时间比较 */
-export const safeEqual = (a, b) => {
-  const left = Buffer.from(String(a))
-  const right = Buffer.from(String(b))
-  return left.length === right.length && timingSafeEqual(left, right)
-}
 
 /* --------------------------------------------------------------- 口令哈希 */
 
@@ -211,5 +206,3 @@ export class SecretBox {
 }
 
 /** 审计日志里只留 IP 的不可逆指纹，既能关联攻击又不落明文 IP */
-export const fingerprint = (value) =>
-  createHmac('sha256', KEY).update(String(value ?? '')).digest('hex').slice(0, 16)

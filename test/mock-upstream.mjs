@@ -12,14 +12,15 @@ const read = (req) =>
   })
 
 const server = http.createServer(async (req, res) => {
-  const body = await read(req)
-  last = { method: req.method, url: req.url, headers: req.headers, body, at: Date.now() }
-
+  // /last 返回「上一条」业务请求（便于断言中继发给上游的鉴权头）；不要覆盖 last 本身
   if (req.url === '/last') {
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify(last))
     return
   }
+
+  const body = await read(req)
+  last = { method: req.method, url: req.url, headers: req.headers, body, at: Date.now() }
 
   if (req.url?.startsWith('/models')) {
     const auth = req.headers.authorization || ''

@@ -1,15 +1,25 @@
 /**
  * 聊天记录导入测试：解包 → 线性化 → 转换 → 入库。
  * 用法：
- *   RELAY_DATA_DIR=./data-import node test/import-test.mjs                # 内置小包断言
+ *   RELAY_DATA_DIR=./data-import node test/import-test.mjs                # 内置小包断言（需 fixture）
  *   RELAY_DATA_DIR=./data-real node test/import-test.mjs "D:/DL/deepseek_data-2026-11-24.zip"  # 真实包冒烟
+ *
+ * 注意：内置小包 fixture（import-test.zip）未随仓库提供。无参数且缺文件时本测试会
+ * 显式输出 [SKIP-ENV] 并以退出码 0 结束，避免「读 %TEMP% 但文件不存在」的隐性失败；
+ * 需要执行内置断言时请把 fixture 放到系统临时目录下，或直接传真实导出包路径。
  */
-import { readFileSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 const zipPath = process.argv[2] || path.join(tmpdir(), 'import-test.zip')
 const realArchive = Boolean(process.argv[2])
+
+if (!realArchive && !existsSync(zipPath)) {
+  console.log(`[SKIP-ENV] 内置导入 fixture 不存在：${zipPath}`)
+  console.log('  该文件未随仓库提供；如需内置断言请提供 fixture，或传真实导出包路径：node test/import-test.mjs <deepseek_data-*.zip>')
+  process.exit(0)
+}
 
 const { Store } = await import('../src/store.mjs')
 const { FileArchive } = await import('../src/files.mjs')

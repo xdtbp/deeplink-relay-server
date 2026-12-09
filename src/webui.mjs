@@ -11,879 +11,1128 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="color-scheme" content="light dark" />
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme:light)" />
+<meta name="theme-color" content="#0b0c0f" media="(prefers-color-scheme:dark)" />
 <title>中继控制台</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%234d6bfe'/%3E%3Cpath d='M18 40c6-14 22-14 28 0' stroke='white' stroke-width='5' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='22' r='5' fill='white'/%3E%3C/svg%3E" />
 <link rel="stylesheet" href="/vendor/katex/katex.min.css" />
 <script nonce="${nonce}" src="/vendor/katex/katex.min.js" defer></script>
+<script nonce="${nonce}">
+/* 主题先于首帧落地，避免深浅色闪烁 */
+(function () {
+  try {
+    var t = localStorage.getItem('relay-theme')
+    if (t === 'dark' || t === 'light') document.documentElement.setAttribute('data-theme', t)
+  } catch (e) { /* 隐私模式下读不到就跟随系统 */ }
+})()
+</script>
 <style>
-  /* 设计基准：Linear（awesome-design-md/linear.app/DESIGN.md）
-     深色系为基准：canvas #010102 + surface 阶梯 + hairline 边框，lavender 唯一强调色；
-     浅色按 Linear inverse 推导。阴影只用于浅色浮层，深色靠表面阶梯分层。 */
+  /* ============================================================
+     设计系统 v3 —— 单层样式表（此前四层覆盖式写法已合并）
+     原则：单强调色 / 表面阶梯分层 / hairline 描边 / 数字等宽
+     深浅色通过 :root[data-theme] 切换，未设置时跟随系统
+     ============================================================ */
+
+  /* ---------- 1. 设计令牌 ---------- */
   :root{
-    color-scheme:light dark;
-    /* 表面阶梯（浅色 = Linear inverse 推导） */
-    --bg:#f7f8fa;            /* canvas */
-    --card:#ffffff;          /* surface-1 */
-    --card-2:#f2f3f5;        /* surface-2：hover / 弹层 / 选中 */
-    --border:#e5e7eb;        /* hairline */
-    --border-strong:#cfd2d8; /* hairline-strong：聚焦环 */
-    --text:#16171a;          /* ink */
-    --muted:#61666e;         /* ink-subtle */
-    --muted-2:#8a8f98;       /* ink-tertiary */
-    --brand:#5e6ad2;         /* Linear lavender */
-    --brand-hover:#4c56b8;
-    --brand-soft:rgba(94,106,210,.10);
-    --brand-line:rgba(94,106,210,.32);
-    --danger:#d92d20; --ok:#27a644; --warn:#b45309;
-    --radius:12px;           /* 卡片：rounded.lg */
-    --radius-sm:8px;         /* 按钮/输入：rounded.md */
-    --radius-xs:5px;         /* chips：rounded.xs */
-    --shadow:0 1px 2px rgba(16,24,40,.05),0 4px 16px rgba(16,24,40,.06);
-    --shadow-pop:0 8px 28px rgba(16,24,40,.14),0 2px 8px rgba(16,24,40,.08);
-    /* 代码高亮（Atom One Light） */
-    --tok-kw:#a626a4; --tok-str:#50a14f; --tok-num:#986801; --tok-com:#a0a1a7; --tok-fn:#4078f2;
-  }
-  @media (prefers-color-scheme:dark){
-    :root{
-      --bg:#010102;            /* canvas（Linear 最深的黑） */
-      --card:#0f1011;          /* surface-1 */
-      --card-2:#18191a;        /* surface-2 */
-      --border:#23252a;        /* hairline */
-      --border-strong:#34343a; /* hairline-strong */
-      --text:#f7f8f8;          /* ink */
-      --muted:#8a8f98;         /* ink-subtle */
-      --muted-2:#62666d;       /* ink-tertiary */
-      --brand:#5e6ad2;
-      --brand-hover:#828fff;   /* Linear lavender hover（浅色反而更深，深色更亮） */
-      --brand-soft:rgba(94,106,210,.14);
-      --brand-line:rgba(94,106,210,.38);
-      --danger:#f87171; --ok:#4ade80; --warn:#fbbf24;
-      --shadow:none;           /* Linear：深色下不用阴影，靠表面阶梯 */
-      --shadow-pop:0 12px 40px rgba(0,0,0,.5),0 2px 8px rgba(0,0,0,.4);
-      /* 代码高亮（One Dark） */
-      --tok-kw:#c678dd; --tok-str:#98c379; --tok-num:#d19a66; --tok-com:#5c6370; --tok-fn:#61afef;
-    }
-  }
-  *{box-sizing:border-box}
-  html,body{height:100%;overflow:hidden}
-  body{margin:0;background:var(--bg);color:var(--text);
-    font:14px/1.6 system-ui,-apple-system,"Segoe UI","Inter","PingFang SC","Microsoft YaHei",sans-serif;
-    letter-spacing:-.01em;
-    -webkit-font-smoothing:antialiased}
-  a{color:var(--brand);text-decoration:none}
-  .hidden{display:none!important}
-
-  .shell{display:flex;flex-direction:column;height:100dvh}
-  /* Linear top-nav 规范高度 56px */
-  .topbar{height:56px;flex:none;display:flex;align-items:center;gap:12px;padding:0 16px;
-    border-bottom:1px solid var(--border);background:var(--bg)}
-  .logo{display:flex;align-items:center;gap:8px;font-weight:600;font-size:14.5px;white-space:nowrap;flex:none}
-  .logo .mark{width:26px;height:26px;border-radius:8px;background:var(--brand);color:#fff;
-    display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700}
-  .logo .brand{display:flex;flex-direction:column;line-height:1.15}
-  .logo .brand b{font-size:13.5px;letter-spacing:-.1px}
-  .logo .brand i{font-style:normal;font-size:10.5px;color:var(--muted);font-weight:400}
-  .search{flex:1;min-width:120px;max-width:340px}
-  .search input{width:100%;height:32px;padding:0 12px;border-radius:var(--radius-sm);border:1px solid var(--border);
-    background:var(--card);color:var(--text);font:inherit;font-size:13px;
-    transition:border-color .15s ease,outline-color .15s ease}
-  /* Linear：聚焦环 = 2px lavender-focus 半透明描边 */
-  .search input:focus{outline:2px solid var(--brand-line);outline-offset:1px;border-color:var(--border-strong)}
-  .topbar .spacer{flex:1}
-  /* Linear status-badge：surface-2 + caption + pill */
-  .chip{display:inline-flex;align-items:center;height:24px;padding:0 9px;border-radius:999px;
-    font-size:11.5px;font-weight:500;background:var(--card-2);color:var(--muted);white-space:nowrap;
-    border:1px solid var(--border)}
-  .chip.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok);border-color:transparent}
-  .chip.warn{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn);border-color:transparent}
-  .who{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted);white-space:nowrap}
-  .avatar{width:26px;height:26px;border-radius:50%;background:var(--brand-soft);color:var(--brand);
-    display:flex;align-items:center;justify-content:center;font-weight:600;font-size:12px;flex:none}
-
-  .body{flex:1;display:flex;min-height:0}
-  .side{width:196px;flex:none;border-right:1px solid var(--border);background:var(--bg);
-    display:flex;flex-direction:column;transition:width .16s ease;overflow:hidden}
-  .side.collapsed{width:56px}
-  .nav{flex:1;padding:8px 6px;display:flex;flex-direction:column;gap:1px;overflow-y:auto}
-  .nav button{display:flex;align-items:center;gap:10px;height:36px;padding:0 9px;border:0;background:transparent;
-    color:var(--muted);border-radius:var(--radius-sm);font:inherit;font-size:13.5px;cursor:pointer;width:100%;
-    text-align:left;white-space:nowrap;flex:none;
-    transition:background .15s ease,color .15s ease,padding .16s ease}
-  /* Linear 层级靠表面提升，不靠叠加黑色 */
-  .nav button:hover{background:var(--card-2);color:var(--text)}
-  .nav button:active{transform:scale(.985)}
-  .nav button.on{background:var(--brand-soft);color:var(--brand);font-weight:600}
-  .nav svg{width:17px;height:17px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;
-    stroke-linecap:round;stroke-linejoin:round;transition:transform .16s ease}
-  .nav button.on svg{transform:scale(1.06)}
-  .nav .label{overflow:hidden;text-overflow:ellipsis;opacity:1;transition:opacity .14s ease}
-  .side.collapsed .label{display:none}
-  /* 折叠按钮：整行可点，图标随状态转 180°，展开时左对齐更贴近导航 */
-  .collapser{height:40px;flex:none;border-top:1px solid var(--border);background:transparent;border:0;
-    color:var(--muted);cursor:pointer;font-size:12px;display:flex;align-items:center;gap:9px;
-    padding:0 16px;transition:color .15s ease,background .15s ease}
-  .collapser svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.8;
-    stroke-linecap:round;stroke-linejoin:round;transition:transform .18s ease;flex:none}
-  .collapser .t{font-size:12.5px}
-  .side.collapsed .collapser{padding:0;justify-content:center}
-  .side.collapsed .collapser .t{display:none}
-  .side.collapsed .collapser svg{transform:rotate(180deg)}
-  .collapser:hover{color:var(--text);background:var(--card-2)}
-
-  .main{flex:1;min-width:0;display:flex;flex-direction:column;overflow:hidden}
-  /* 关键：section 必须是受限高度的 flex 容器，否则 .page 的 flex:1 不生效，
-     内容会撑高整块并被 .main 裁掉——表现就是「页面无法滚动」 */
-  .main>section{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;
-    animation:pageIn .24s cubic-bezier(.22,.8,.3,1)}
-  .main>section.hidden{display:none!important}
-  .page{flex:1;min-height:0;overflow-y:auto;padding:18px 22px 40px;overscroll-behavior:contain}
-  @keyframes pageIn{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
-  @media (prefers-reduced-motion:reduce){
-    .main>section{animation:none}
-    .side,.nav button,.card,.stat-card{transition:none!important}
-  }
-  .page-head{display:flex;align-items:flex-start;gap:14px;flex-wrap:wrap;margin-bottom:14px}
-  .page-head h1{font-size:19px;margin:0 0 2px;font-weight:650;letter-spacing:-.2px}
-  .page-head .sub{color:var(--muted);font-size:12.5px}
-  .page-head .spacer{flex:1}
-
-  /* Linear 卡片：surface-1 + hairline 边框 + rounded.lg 12px，深色下无阴影 */
-  .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);
-    padding:16px;margin-bottom:12px;box-shadow:var(--shadow);
-    transition:border-color .18s ease,box-shadow .18s ease}
-  .card:hover{border-color:var(--border-strong)}
-  .danger-zone{border-color:color-mix(in srgb,var(--danger) 34%,var(--border))}
-  .danger-zone .card-head h2{color:var(--danger)}
-  .danger-zone .hint{line-height:1.7}
-  h2{font-size:13px;margin:0 0 10px;color:var(--muted);font-weight:600}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
-  /* 更多设置：自适应列宽，宽屏一行放下 4 项，避免最后一项孤零零占三分之一 */
-  .settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(228px,1fr));gap:12px 18px}
-  .set-item{display:flex;flex-direction:column;gap:5px;padding:9px 0;border-bottom:1px solid var(--border)}
-  .set-item:last-child{border-bottom:0}
-  .set-item label{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:6px}
-  .set-item .hint{margin:0;font-size:10.5px}
-  .set-item input[type=checkbox]{width:auto;height:auto}
-  .set-group{grid-column:1/-1;font-size:11px;font-weight:600;letter-spacing:.04em;color:var(--muted);
-    text-transform:uppercase;padding-top:6px;margin-top:2px;border-top:1px dashed var(--border)}
-  .set-group:first-child{border-top:0;margin-top:0;padding-top:0}
-  .set-item .control{display:flex;gap:6px;align-items:center}
-  .set-item .control input,.set-item .control select{flex:1;min-width:0}
-  .set-item .unit{font-size:11px;color:var(--muted);flex:none}
-  .stat-label{font-size:11px;color:var(--muted)}
-  /* 令牌表单：能力用一排可勾选的胶囊 */
-  .token-form{padding:7px 0 2px}
-  .cap-checks{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
-  .cap-checks label{display:inline-flex;align-items:center;gap:5px;margin:0;font-size:11.5px;
-    padding:4px 9px;border:1px solid var(--border);border-radius:999px;cursor:pointer;
-    background:var(--card);transition:border-color .15s ease,background .15s ease;font-weight:500;color:var(--muted)}
-  .cap-checks label:hover{border-color:color-mix(in srgb,var(--brand) 40%,var(--border))}
-  .cap-checks label:has(input:checked){border-color:var(--brand);background:var(--brand-soft);color:var(--brand)}
-  .cap-checks input{width:auto;height:auto;margin:0}
-  .token-caps{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px}
-  .token-caps .pill{font-size:10px;padding:1px 6px}
-  /* 运行信息：列宽略大，路径类长值用等宽字体并允许在分隔符处折行 */
-  #runtimeInfo{grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
-  #runtimeInfo>div{min-width:0}
-  #runtimeInfo>div>div:last-child{word-break:break-all;font-size:11.5px;line-height:1.55;
-    font-family:ui-monospace,Menlo,Consolas,monospace;color:var(--text);opacity:.85}
-  .stat{font-size:22px;font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:-.4px}
-  .stat-label{color:var(--muted);font-size:11.5px}
-  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-  .grow{flex:1;min-width:0}
-  label{display:block;font-size:12px;color:var(--muted);margin:9px 0 4px}
-  input,select{width:100%;height:36px;padding:0 12px;border-radius:var(--radius-sm);border:1px solid var(--border);
-    background:var(--card);color:var(--text);font:inherit;font-size:13px;
-    transition:border-color .15s ease,outline-color .15s ease}
-  input:focus,select:focus{outline:2px solid var(--brand-line);outline-offset:1px;border-color:var(--border-strong)}
-  /* Linear button-primary：rounded.md 8px，hover 切换 lavender-hover */
-  button{height:36px;padding:0 14px;border-radius:var(--radius-sm);border:1px solid transparent;background:var(--brand);
-    color:#fff;font:inherit;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;
-    transition:background .15s ease,border-color .15s ease,color .15s ease}
-  button:hover{background:var(--brand-hover)}
-  button.ghost{background:transparent;border-color:var(--border);color:var(--text)}
-  button.ghost:hover{background:var(--card-2);border-color:var(--border-strong)}
-  button.danger{background:transparent;border-color:var(--border);color:var(--danger)}
-  button.danger:hover{background:color-mix(in srgb,var(--danger) 10%,transparent);border-color:var(--danger)}
-  button.small{height:28px;padding:0 9px;font-size:12px;border-radius:var(--radius-xs)}
-  button:disabled{opacity:.45;cursor:default}
-
-  .list{display:flex;flex-direction:column;gap:6px}
-  .item{display:flex;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--border);
-    border-radius:var(--radius-sm);min-width:0;background:var(--card);
-    transition:border-color .15s ease,background .15s ease}
-  .item:hover{border-color:var(--border-strong);background:var(--card-2)}
-  .item .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
-  .meta{color:var(--muted);font-size:11.5px}
-  .pill{font-size:10.5px;padding:1px 7px;border-radius:999px;background:var(--brand-soft);color:var(--brand);font-weight:500}
-  .pill.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}
-  .pill.bad{background:color-mix(in srgb,var(--danger) 14%,transparent);color:var(--danger)}
-  .pill.warn{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}
-  .empty{color:var(--muted);font-size:12.5px;padding:14px 0;text-align:center}
-  .hint{color:var(--muted);font-size:12px;margin-top:6px;line-height:1.65}
-  .code{font:12px/1.6 ui-monospace,Menlo,monospace;background:var(--bg);border:1px solid var(--border);
-    border-radius:8px;padding:8px 10px;word-break:break-all}
-  .split{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-  .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(8px);z-index:80;
-    background:var(--card-2);border:1px solid var(--border-strong);border-radius:999px;padding:8px 16px;
-    box-shadow:var(--shadow-pop);font-size:13px;opacity:0;transition:.18s;pointer-events:none;max-width:90vw}
-  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
-  /* 登录页：整屏垂直+水平居中，避免卡片贴顶、下方大片空白 */
-  .login{min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px}
-  .login .card{width:100%;max-width:380px;padding:26px 24px}
-  .login h1{font-size:19px;margin:0 0 3px}
-
-  .stat-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:12px}
-  /* ---- 页内 tab ---- */
-  .tabs{display:flex;gap:2px;border-bottom:1px solid var(--border);margin-bottom:14px;overflow-x:auto}
-  .tabs button{height:36px;padding:0 14px;border:0;border-bottom:2px solid transparent;background:transparent;
-    color:var(--muted);font:inherit;font-size:13px;cursor:pointer;white-space:nowrap;border-radius:0;
-    transition:color .16s ease,border-color .16s ease}
-  .tabs button:hover{color:var(--text);background:transparent}
-  .tabs button.on{color:var(--brand);border-bottom-color:var(--brand);font-weight:600}
-  .tab-panel{animation:tabIn .22s cubic-bezier(.3,.8,.4,1)}
-  @keyframes tabIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
-  /* ---- 存储环形图 ---- */
-  .storage-flex{display:flex;gap:22px;align-items:center;flex-wrap:wrap;margin:6px 0 4px}
-  .donut-wrap{position:relative;width:132px;height:132px;flex:none}
-  .donut{width:132px;height:132px;transform:rotate(-90deg)}
-  .donut circle{transition:stroke-dasharray .5s cubic-bezier(.3,.8,.4,1),stroke-width .15s ease}
-  .donut circle.seg:hover{stroke-width:15}
-  .donut-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
-    pointer-events:none}
-  .donut-center .dc-v{font-size:15px;font-weight:650;letter-spacing:-.3px}
-  .donut-center .dc-k{font-size:10px;color:var(--muted)}
-  .storage-legend{display:flex;flex-direction:column;gap:8px;flex:1;min-width:170px}
-  .storage-legend .lg{display:flex;align-items:center;gap:8px;font-size:12.5px}
-  .storage-legend .lg i{width:9px;height:9px;border-radius:2px;flex:none}
-  .storage-legend .lg .lg-k{color:var(--muted)}
-  .storage-legend .lg .lg-v{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:600}
-  .storage-legend .lg .lg-p{color:var(--muted);font-size:11px;width:44px;text-align:right;flex:none}
-  /* ---- 维护操作网格 ---- */
-  /* 附件压缩：给足操作空间，左右两栏，右侧固定高度控制台 */
-  .cz-card{padding-bottom:18px}
-  .cz-grid{display:grid;grid-template-columns:minmax(300px,420px) minmax(380px,1fr);gap:22px;align-items:start;margin-top:6px}
-  @media (max-width: 1280px){.cz-grid{grid-template-columns:1fr}}
-  @media (max-width: 620px){.cz-stats{grid-template-columns:1fr}}
-  .cz-col{display:flex;flex-direction:column;gap:14px;min-width:0}
-  .cz-presets{display:flex;flex-direction:column;gap:10px}
-  .cz-preset{display:flex;flex-direction:column;gap:6px;padding:14px 16px;border:1px solid var(--border);
-    border-radius:10px;cursor:pointer;background:var(--card-2);transition:border-color .15s,box-shadow .15s}
-  .cz-preset:hover{border-color:var(--border-strong)}
-  .cz-preset.on{border-color:var(--brand);box-shadow:0 0 0 2px color-mix(in srgb,var(--brand) 18%,transparent)}
-  .cz-preset .t{display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:600}
-  .cz-preset .t em{font-style:normal;font-size:10.5px;font-weight:500;color:var(--brand);
-    background:color-mix(in srgb,var(--brand) 10%,transparent);border-radius:999px;padding:1px 7px}
-  .cz-preset .d{font-size:11.5px;color:var(--muted);line-height:1.7}
-  .cz-preset .f{display:flex;gap:14px;font-size:10.5px;color:var(--muted-2);font-family:ui-monospace,Menlo,Consolas,monospace}
-  .cz-custom{display:flex;flex-direction:column;gap:12px;padding:14px 16px;border:1px dashed var(--border);
-    border-radius:10px;background:color-mix(in srgb,var(--text) 3%,transparent)}
-  .cz-field{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--muted)}
-  .cz-field span{width:82px;flex:0 0 auto}
-  .cz-field input[type=range]{flex:1;min-width:0;accent-color:var(--brand)}
-  .cz-field b{width:44px;text-align:right;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--text)}
-  .cz-field em{font-style:normal;font-size:10.5px;color:var(--muted-2)}
-  .cz-field select,.cz-field input[type=number]{flex:1;min-width:0}
-  .cz-speed{display:flex;align-items:center;gap:12px;font-size:12px;color:var(--muted)}
-  .cz-speed .lb{width:82px;flex:0 0 auto}
-  .cz-seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--card-2)}
-  .cz-seg button{border:0;background:transparent;color:var(--muted);font-size:12px;padding:7px 14px;cursor:pointer;
-    border-right:1px solid var(--border);font-family:inherit}
-  .cz-seg button:last-child{border-right:0}
-  .cz-seg button:hover{background:color-mix(in srgb,var(--text) 5%,transparent)}
-  .cz-seg button.on{background:var(--brand);color:#fff}
-  .cz-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:2px}
-  .cz-actions button{min-width:104px}
-  .cz-right{gap:16px}
-  .cz-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
-  .cz-stat{display:flex;flex-direction:column;gap:5px;padding:14px 16px;border:1px solid var(--border);
-    border-radius:10px;background:var(--card-2)}
-  .cz-stat i{font-style:normal;font-size:10.5px;color:var(--muted);letter-spacing:.02em}
-  .cz-stat b{font-size:19px;font-weight:600;font-family:ui-monospace,Menlo,Consolas,monospace}
-  .cz-console{height:260px;overflow:auto;border:1px solid var(--border);border-radius:10px;
-    background:color-mix(in srgb,var(--text) 4%,transparent);padding:12px 14px;
-    font:11.5px/1.75 ui-monospace,Menlo,Consolas,monospace;color:var(--muted)}
-  .cz-console .ln{white-space:pre-wrap;word-break:break-all}
-  .cz-console .ln b{color:var(--text);font-weight:600}
-  .cz-console .ln.warn{color:var(--warn)}
-  .cz-console .ln.ok{color:var(--ok)}
-  .cz-console .empty{font-family:inherit;font-size:11.5px}
-
-  .maint-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:9px}
-  .maint-item{display:flex;flex-direction:column;gap:6px;padding:12px 13px;border:1px solid var(--border);
-    border-radius:var(--radius-sm);background:var(--card);transition:border-color .15s ease,background .15s ease}
-  .maint-item:hover{border-color:var(--border-strong);background:var(--card-2)}
-  .maint-item .mi-head{display:flex;align-items:center;gap:7px}
-  .maint-item .mi-name{font-size:13px;font-weight:600}
-  .maint-item .mi-desc{font-size:11.5px;color:var(--muted);line-height:1.55;flex:1}
-  .maint-item .mi-foot{display:flex;align-items:center;gap:8px}
-  .maint-item .mi-result{font-size:11px;color:var(--ok);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;
-    white-space:nowrap}
-  .maint-item.danger{border-color:color-mix(in srgb,var(--danger) 26%,var(--border))}
-  .maint-item.danger .mi-name{color:var(--danger)}
-  /* ---- 上游优先级列表 ---- */
-  .up-list{display:flex;flex-direction:column;gap:7px}
-  .up-row{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--border);
-    border-radius:var(--radius-sm);background:var(--card);transition:border-color .15s ease,opacity .18s ease,
-    transform .18s ease}
-  .up-row:hover{border-color:var(--border-strong)}
-  .up-row.off{opacity:.55}
-  .up-row.moving{transform:scale(.985)}
-  .up-rank{width:22px;height:22px;flex:none;display:flex;align-items:center;justify-content:center;
-    border-radius:6px;font-size:11px;font-weight:650;background:var(--brand-soft);color:var(--brand)}
-  .up-main{flex:1;min-width:0}
-  .up-name{font-size:13px;font-weight:600;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-  .up-ico{width:26px;height:26px;flex:none;border-radius:8px;display:flex;align-items:center;justify-content:center;
-    background:var(--card-2);color:var(--muted)}
-  .up-ico svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-  .up-ico.api{background:var(--brand-soft);color:var(--brand)}
-  .up-ico.dsh{background:color-mix(in srgb,var(--ok) 12%,transparent);color:var(--ok)}
-  .up-ico.low{background:color-mix(in srgb,var(--danger) 12%,transparent);color:var(--danger)}
-  .up-meta{font-size:11px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;
-    white-space:nowrap}
-  .up-balance{font-variant-numeric:tabular-nums}
-  .up-acts{display:flex;gap:4px;flex:none;align-items:center}
-  .up-acts button{padding:3px 8px;font-size:11px;min-width:26px;display:inline-flex;align-items:center;gap:4px}
-  .up-acts button svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-  .up-acts button:disabled{opacity:.35;cursor:not-allowed}
-  .up-thresh{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);flex:none}
-  .up-thresh input{width:62px;height:26px;font-size:11.5px;padding:0 6px}
-  .stat-card{background:var(--card);border:1px solid var(--border);border-radius:11px;padding:13px 15px;
-    box-shadow:var(--shadow);display:flex;gap:11px;align-items:flex-start;
-    transition:transform .16s ease,border-color .16s ease}
-  .stat-card:hover{transform:translateY(-2px);border-color:color-mix(in srgb,var(--brand) 26%,var(--border))}
-  .stat-ico{width:32px;height:32px;flex:none;border-radius:9px;display:flex;align-items:center;justify-content:center;
-    background:var(--brand-soft);color:var(--brand)}
-  .stat-ico svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.8;
-    stroke-linecap:round;stroke-linejoin:round}
-  .stat-card .k{color:var(--muted);font-size:11.5px}
-  .stat-card .v{font-size:22px;font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:-.4px;
-    transition:color .2s ease}
-  .stat-card .d{color:var(--muted);font-size:11px}
-  .card-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
-  .card-head h2{margin:0}
-  .card-head .spacer{flex:1}
-  .legend{display:flex;gap:10px;flex-wrap:wrap}
-  .legend span{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted)}
-  .legend i{width:8px;height:8px;border-radius:2px;display:inline-block}
-  .chart-box{width:100%;position:relative}
-  .chart-box svg{display:block;width:100%;overflow:visible}
-  .tip{position:absolute;pointer-events:none;background:var(--card-2);border:1px solid var(--border-strong);
-    border-radius:7px;padding:5px 8px;font-size:11.5px;box-shadow:var(--shadow-pop);white-space:nowrap;
-    transform:translate(-50%,-125%);opacity:0;transition:opacity .1s;z-index:5;line-height:1.5}
-  .tip.show{opacity:1}
-  .tip b{font-weight:600}
-
-  .svc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px}
-  .svc-card{background:var(--card);border:1px solid var(--border);border-radius:11px;padding:13px 15px;
-    box-shadow:var(--shadow);display:flex;flex-direction:column;gap:7px}
-  .svc-top{display:flex;align-items:center;gap:7px;min-width:0}
-  .svc-dot{width:8px;height:8px;border-radius:2px;flex:none}
-  .svc-name{font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .svc-total{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:650;font-size:16px}
-  .svc-sub{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-  .svc-metrics{display:inline-flex;background:var(--bg);border:1px solid var(--border);border-radius:7px;padding:2px}
-  .svc-metrics button{height:22px;padding:0 8px;font-size:11px;border-radius:5px;background:transparent;
-    color:var(--muted);border:0;font-weight:400}
-  .svc-metrics button.on{background:var(--card);color:var(--text);font-weight:500;box-shadow:0 1px 2px rgba(0,0,0,.07)}
-
-  /* Linear pricing-tab：分段控件 = canvas 上的 pill，选中项是 surface 提升而非填色 */
-  .seg{display:inline-flex;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:2px;
-    position:relative}
-  .seg button{height:26px;padding:0 9px;border:0;background:transparent;color:var(--muted);
-    font-size:12px;border-radius:6px;cursor:pointer;
-    transition:color .18s ease,background .22s cubic-bezier(.3,.8,.4,1),box-shadow .22s ease}
-  .seg button:hover{color:var(--text)}
-  .seg button.on{background:var(--card-2);color:var(--text);font-weight:500;
-    box-shadow:inset 0 0 0 1px var(--border-strong)}
-
-  .chats{flex:1;display:flex;min-height:0;width:100%}
-  .chat-list{width:var(--chat-pane-width, 300px);flex:none;border-right:1px solid var(--border);
-    display:flex;flex-direction:column;min-height:0;position:relative;background:var(--card)}
-  .chat-list-head{padding:10px 11px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px}
-  .chat-items{flex:1;overflow-y:auto;padding:7px 8px 18px}
-  /* 只有新增项才播放入场动画，避免整列表重绘时全部抖动 */
-  .chat-item{transition:background .14s ease}
-  .chat-item.fresh{animation:itemIn .26s cubic-bezier(.3,.8,.4,1)}
-  @keyframes itemIn{from{opacity:0;transform:translateY(-9px)}to{opacity:1;transform:none}}
-  /* 切换「全部 / 回收站」时整列表淡入 */
-  .chat-items.switching{animation:listIn .22s cubic-bezier(.3,.8,.4,1)}
-  @keyframes listIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
-  /* 多选操作栏：粘在搜索栏下方，滚动列表时不遮挡内容 */
-  .multi-bar{display:flex;align-items:center;gap:6px;padding:7px 10px;flex:none;
-    border-bottom:1px solid var(--border);background:var(--card-2);
-    animation:slideDown .18s cubic-bezier(.3,.8,.4,1)}
-  .multi-bar .mb-count{font-size:11.5px;color:var(--brand);font-weight:600;white-space:nowrap}
-  @keyframes slideDown{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
-  .pane-resizer{width:6px;flex:none;cursor:col-resize;background:transparent;margin-left:-3px;z-index:3}
-  .pane-resizer:hover,.pane-resizer.dragging{background:color-mix(in srgb,var(--brand) 45%,transparent)}
-  .chat-search{padding:8px 10px;border-bottom:1px solid var(--border)}
-  .chat-search input{width:100%;font-size:12.5px;padding:7px 10px;border-radius:var(--radius-sm);
-    border:1px solid var(--border);background:var(--card-2);color:var(--text);font:inherit}
-  .chat-search input:focus{outline:2px solid var(--brand-line);outline-offset:1px}
-  .chat-time-sep{display:flex;align-items:center;gap:8px;font-size:10.5px;color:var(--muted);
-    padding:12px 8px 5px;letter-spacing:.04em;font-weight:500;user-select:none}
-  .chat-time-sep:before,.chat-time-sep:after{content:'';height:1px;background:var(--border);flex:1}
-  .chat-time-sep:first-child{padding-top:5px}
-  .chat-item{display:flex;align-items:center;gap:7px;padding:9px 10px;border-radius:10px;
-    cursor:pointer;border:1px solid transparent;margin-bottom:3px;transition:background .14s ease,border-color .14s ease}
-  .chat-item .ci-main{flex:1;min-width:0}
-  .chat-item .ci-check{flex:none;width:auto;height:auto;margin:0}
-  .chat-item .more{flex:none;border:0;background:transparent;color:var(--muted);cursor:pointer;
-    border-radius:6px;width:24px;height:24px;line-height:1;font-size:16px;padding:0;opacity:0}
-  .chat-item:hover{background:var(--card-2)}
-  .chat-item:hover .more,.chat-item.on .more{opacity:1}
-  .chat-item .more:hover{background:var(--card-2);color:var(--text)}
-  .chat-item.on{background:var(--brand-soft);border-color:var(--brand-line)}
-  .chat-item .t{font-size:13px;font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .chat-item .m{font-size:10.5px;color:var(--muted);display:flex;gap:6px;margin-top:3px}
-  /* Linear surface-3 弹层：比卡片再高一级 */
-  .chat-menu{position:fixed;z-index:60;min-width:150px;padding:5px;border-radius:11px;
-    background:var(--card-2);border:1px solid var(--border-strong);
-    box-shadow:var(--shadow-pop);
-    transform-origin:top right;
-    animation:menuIn .16s cubic-bezier(.2,.9,.3,1)}
-  .chat-menu.closing{animation:menuOut .13s cubic-bezier(.4,0,1,1) forwards;pointer-events:none}
-  @keyframes menuIn{from{opacity:0;transform:scale(.94) translateY(-4px)}to{opacity:1;transform:none}}
-  @keyframes menuOut{from{opacity:1;transform:none}to{opacity:0;transform:scale(.96) translateY(-3px)}}
-  .chat-menu button{display:flex;align-items:center;gap:9px;width:100%;text-align:left;
-    border:0;background:transparent;color:var(--text);font-size:12.5px;padding:8px 10px;border-radius:7px;cursor:pointer}
-  .chat-menu button:hover{background:color-mix(in srgb,var(--brand) 10%,transparent)}
-  .chat-menu button.danger{color:var(--danger)}
-  .chat-menu button.danger:hover{background:color-mix(in srgb,var(--danger) 10%,transparent)}
-  .chat-menu button svg{width:15px;height:15px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7}
-  .chat-menu hr{border:0;border-top:1px solid var(--border);margin:4px 6px}
-  .chat-detail{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
-  .chat-detail-head{padding:9px 14px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px}
-  /* 导入进度：上传 0–35%，后台解析 35–100% */
-  .import-bar{padding:9px 11px;border-bottom:1px solid var(--border);background:var(--brand-soft);flex:none}
-  .import-track{height:4px;border-radius:2px;background:color-mix(in srgb,var(--brand) 16%,transparent);overflow:hidden}
-  .import-fill{height:100%;width:0;border-radius:2px;background:var(--brand);
-    transition:width .28s cubic-bezier(.3,.8,.4,1)}
-  .import-line{display:flex;justify-content:space-between;gap:8px;margin-top:5px;
-    font-size:10.5px;color:var(--muted)}
-  .import-line span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .import-line span:last-child{flex:none;font-variant-numeric:tabular-nums;color:var(--brand);font-weight:600}
-  .chat-detail-head .t{font-weight:600;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  /* 消息区仿 chat-demo：用户大圆角气泡右对齐，助手无气泡纯文本，正文不套 pre-wrap */
-  .chat-msgs{flex:1;overflow-y:auto;padding:20px 26px 40px;display:flex;flex-direction:column;gap:22px;
-    scrollbar-gutter:stable both-edges;overscroll-behavior:contain}
-  .msg{max-width:min(760px,100%);font-size:14px;line-height:1.75;word-break:break-word}
-  .msg.user{align-self:flex-end;display:flex;flex-direction:column;align-items:flex-end}
-  .msg.user .role{display:none}
-  .msg.user .text{background:color-mix(in srgb,var(--text) 6%,var(--bg));color:var(--text);
-    padding:10px 17px;border-radius:20px;max-width:min(620px,100%);white-space:pre-wrap}
-  .msg.user .files{justify-content:flex-end}
-  .msg.assistant{align-self:stretch;max-width:100%}
-  .msg.assistant .role{display:none}
-  /* 助手气泡：卡片式，与用户气泡形成左右对话感 */
-  .msg.assistant .text{white-space:normal;background:var(--card-2);border:1px solid var(--border);
-    padding:12px 16px;border-radius:16px 16px 16px 4px;max-width:min(760px,100%)}
-  .msg .role{font-size:10.5px;opacity:.5;margin-bottom:4px}
-  /* ---- Markdown 元素 ---- */
-  .md-p{margin:0 0 8px}
-  .md-p:last-child{margin-bottom:0}
-  .md-h{margin:12px 0 7px;font-weight:600;line-height:1.35;letter-spacing:-.01em}
-  .md-h1{font-size:18px}.md-h2{font-size:16px}.md-h3{font-size:15px}
-  .md-h4,.md-h5,.md-h6{font-size:14px;opacity:.9}
-  .md-h:first-child{margin-top:0}
-  .md-hr{height:1px;background:var(--border);margin:12px 0;border:0}
-  .md-list{margin:4px 0 8px;padding-left:20px}
-  .md-list li{margin:3px 0}
-  .md-quote{border-left:3px solid var(--brand-line);padding:2px 0 2px 11px;margin:8px 0;
-    color:var(--muted)}
-  .md-inline-code{font:11.5px/1.5 ui-monospace,Menlo,Consolas,monospace;padding:1px 5px;border-radius:4px;
-    background:color-mix(in srgb,var(--text) 8%,transparent)}
-  .md-table{border-collapse:collapse;margin:9px 0;font-size:12.5px;display:block;overflow-x:auto;max-width:100%}
-  .md-table th,.md-table td{border:1px solid var(--border);padding:5px 10px;text-align:left;vertical-align:top}
-  .md-table th{background:var(--card-2);font-weight:600;white-space:nowrap}
-  .md-table tr:nth-child(even) td{background:color-mix(in srgb,var(--text) 2%,transparent)}
-  /* 公式：块级居中，行内跟随文字；横向溢出时可滚动 */
-  .math-block{margin:10px 0;overflow-x:auto;overflow-y:hidden;text-align:center;padding:2px 0}
-  .math-block .katex{font-size:1.06em}
-  .math:not(.math-block) .katex{font-size:1em}
-  .katex-display{margin:0}
-  .msg .think{margin:0 0 7px;border:1px solid color-mix(in srgb,var(--text) 12%,transparent);
-    border-radius:8px;background:color-mix(in srgb,var(--text) 4%,transparent);overflow:hidden}
-  .msg .think summary{cursor:pointer;padding:5px 9px;font-size:11px;color:var(--muted);
-    list-style:none;display:flex;align-items:center;gap:5px;user-select:none}
-  .msg .think summary::-webkit-details-marker{display:none}
-  .msg .think summary svg{width:11px;height:11px;stroke:currentColor;fill:none;stroke-width:2;
-    stroke-linecap:round;stroke-linejoin:round;transition:transform .16s ease}
-  .msg .think[open] summary svg{transform:rotate(90deg)}
-  .msg .think .think-body{padding:0 10px 9px;font:11.5px/1.6 ui-monospace,Menlo,Consolas,monospace;
-    color:var(--muted);white-space:pre-wrap;max-height:240px;overflow:auto}
-  .msg .files{display:flex;flex-wrap:wrap;gap:7px;margin-top:8px;align-items:flex-start}
-  .msg .thumb{max-width:180px;max-height:180px;border-radius:10px;border:1px solid var(--border);
-    object-fit:cover;cursor:zoom-in;background:color-mix(in srgb,var(--text) 5%,transparent);
-    transition:transform .16s ease,box-shadow .16s ease}
-  .msg .thumb:hover{transform:scale(1.02);box-shadow:0 6px 18px rgba(0,0,0,.12)}
-  .msg .file{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:4px 8px;
-    border-radius:6px;background:color-mix(in srgb,#fff 16%,transparent);
-    border:1px solid color-mix(in srgb,currentColor 22%,transparent);
-    max-width:min(260px,100%);min-width:0;overflow:hidden;
-    color:inherit;text-decoration:none;cursor:pointer}
-  .msg .file:hover{background:color-mix(in srgb,var(--brand) 14%,transparent)}
-  .msg .file .fn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 auto}
-  .msg .file .fs{flex:0 0 auto;opacity:.6;font-size:10px}
-  .msg .file .dl{margin-left:2px;opacity:.65;font-size:10px;flex:0 0 auto}
-  .msg .thumb-wrap{position:relative;display:inline-flex;max-width:100%}
-  .msg .thumb-wrap .tag{position:absolute;right:6px;bottom:6px;font-size:9.5px;padding:1px 5px;
-    border-radius:6px;background:rgba(0,0,0,.45);color:#fff;pointer-events:none;max-width:150px;
-    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .msg .md-link{color:var(--brand);text-decoration:none;border-bottom:1px solid color-mix(in srgb,var(--brand) 35%,transparent)}
-  .msg .md-link:hover{border-bottom-color:var(--brand)}
-  .msg .md-code{display:block;margin:8px 0;border:1px solid var(--border);border-radius:8px;
-    overflow:hidden;background:color-mix(in srgb,var(--text) 4%,transparent);white-space:normal}
-  .msg .md-code-bar{display:flex;justify-content:space-between;align-items:center;
-    padding:4px 9px;border-bottom:1px solid var(--border);font-size:10.5px;color:var(--muted)}
-  .msg .md-code-bar button{border:0;background:transparent;color:var(--muted);cursor:pointer;font-size:10.5px;padding:2px 6px;border-radius:5px}
-  .msg .md-code-bar button:hover{background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text)}
-  .msg .md-code pre{margin:0;padding:9px 11px;overflow:auto;font:11.5px/1.6 ui-monospace,Menlo,Consolas,monospace;white-space:pre}
-  /* 代码高亮：浅色用 Atom One Light，深色用 One Dark（由 @media 覆盖变量） */
-  .msg .md-code .tok-kw{color:var(--tok-kw)}
-  .msg .md-code .tok-str{color:var(--tok-str)}
-  .msg .md-code .tok-num{color:var(--tok-num)}
-  .msg .md-code .tok-com{color:var(--tok-com);font-style:italic}
-  .msg .md-code .tok-fn{color:var(--tok-fn)}
-  .msg.assistant .file{background:var(--brand-soft);border-color:transparent;color:var(--brand)}
-  .msg .file svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:1.8;
-    stroke-linecap:round;stroke-linejoin:round}
-  .msg .tools{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
-  .msg .tool{font-size:10.5px;padding:2px 7px;border-radius:999px;background:var(--brand-soft);
-    color:var(--brand);border:0}
-  .msg .tool-search{width:100%;border:1px solid color-mix(in srgb,var(--brand) 24%,var(--border));
-    border-radius:8px;background:color-mix(in srgb,var(--brand) 5%,transparent);overflow:hidden}
-  .msg .tool-search summary{cursor:pointer;padding:4px 9px;font-size:10.5px;color:var(--brand);
-    list-style:none;user-select:none}
-  .msg .tool-search summary::-webkit-details-marker{display:none}
-  .msg .tool-search summary:before{content:'▸ ';display:inline-block;transition:transform .15s ease}
-  .msg .tool-search[open] summary:before{transform:rotate(90deg)}
-  .msg .tool-search-list{padding:5px 8px 8px;display:flex;flex-direction:column;gap:5px;max-height:300px;overflow:auto}
-  /* 单条搜索结果：整块可点，标题/域名/摘要分层，避免挤成一片 */
-  .msg .tool-search-list .sr{display:block;padding:7px 9px;border-radius:7px;text-decoration:none;
-    background:var(--card);border:1px solid var(--border);transition:border-color .14s ease,background .14s ease}
-  .msg .tool-search-list .sr:hover{border-color:var(--brand-line);background:var(--card-2)}
-  .msg .tool-search-list .sr-title{color:var(--text);font-size:12px;font-weight:500;line-height:1.45;
-    overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-  .msg .tool-search-list .sr-host{color:var(--brand);font-size:10px;margin-top:2px;
-    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .msg .tool-search-list .sr-snip{color:var(--muted);font-size:10.5px;line-height:1.55;margin-top:3px;
-    overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-  .detail-empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
-    gap:10px;color:var(--muted);font-size:12.5px;padding:24px;text-align:center}
-  .detail-empty svg{width:38px;height:38px;stroke:currentColor;fill:none;stroke-width:1.3;opacity:.42}
-  .detail-empty .t{font-size:13.5px;color:var(--text);font-weight:600;opacity:.75}
-  .detail-empty .d{font-size:12px;max-width:320px;line-height:1.7}
-
-  @media (max-width:900px){
-    .side{width:56px}
-    .side .label{display:none}
-    .page{padding:14px 12px 32px}
-    .split{grid-template-columns:1fr}
-    .chat-list{width:190px}
-    /* 搜索框保留，只收窄：隐藏后用户完全没法筛会话 */
-    .search{max-width:150px}
-    .logo .brand i{display:none}
-  }
-
-  /* === 简洁 redesign：少装饰、强层级、单强调色 ===
-     目标：保留全部功能与 DOM 钩子，只重做视觉层级；
-     浅色用纸面白 + 细边，深色用低对比灰黑，强调色只用于当前态与关键操作。 */
-  :root{
-    --bg:#f6f7f9;
-    --card:#ffffff;
-    --card-2:#f1f3f5;
-    --border:#e3e6ea;
-    --border-strong:#c9ced6;
-    --text:#17181c;
-    --muted:#626873;
+    color-scheme:light;
+    /* 表面阶梯 */
+    --bg:#f5f6f8;             /* canvas */
+    --card:#ffffff;           /* surface-1 */
+    --card-2:#f1f3f6;         /* surface-2：hover / 次级面板 */
+    --card-3:#e8ebf0;         /* surface-3：按下 / 选中 */
+    --border:#e2e5ea;         /* hairline */
+    --border-strong:#cbd0d8;  /* hairline-strong */
+    /* 文字 */
+    --text:#14161a;
+    --muted:#5d6470;
     --muted-2:#8a909b;
+    /* 强调色：填充用 --brand，文字/图标用 --brand-text */
     --brand:#2563eb;
     --brand-hover:#1d4ed8;
-    --brand-soft:rgba(37,99,235,.10);
-    --brand-line:rgba(37,99,235,.30);
-    --danger:#dc2626;
-    --ok:#16a34a;
-    --warn:#d97706;
-    --radius:10px;
-    --radius-sm:8px;
-    --radius-xs:6px;
-    --shadow:none;
-    --shadow-pop:0 14px 34px rgba(15,23,42,.13);
+    --brand-text:#2563eb;
+    --brand-soft:rgba(37,99,235,.09);
+    --brand-line:rgba(37,99,235,.28);
+    --on-brand:#ffffff;
+    /* 语义色 */
+    --danger:#dc2626; --danger-soft:rgba(220,38,38,.10);
+    --ok:#15803d;     --ok-soft:rgba(21,128,61,.11);
+    --warn:#b45309;   --warn-soft:rgba(180,83,9,.12);
+    /* 圆角阶梯 */
+    --r-lg:12px;   /* 卡片 */
+    --r-md:10px;   /* 内嵌面板 */
+    --r-sm:8px;    /* 按钮 / 输入 */
+    --r-xs:6px;    /* 胶囊 / 小按钮 */
+    /* 阴影：浅色才用，深色靠表面阶梯 */
+    --shadow-sm:0 1px 2px rgba(16,24,40,.04);
+    --shadow:0 1px 2px rgba(16,24,40,.05),0 8px 24px -10px rgba(16,24,40,.10);
+    --shadow-pop:0 18px 44px -12px rgba(16,24,40,.22),0 2px 8px rgba(16,24,40,.08);
+    --ring:0 0 0 3px rgba(37,99,235,.18);
+    /* 字体 */
+    --sans:system-ui,-apple-system,"Segoe UI Variable Text","Segoe UI","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+    --mono:ui-monospace,"SF Mono","Cascadia Mono",Menlo,Consolas,"Liberation Mono",monospace;
+    /* 字号阶梯 */
+    --fs-xs:11px; --fs-sm:12px; --fs-base:13px; --fs-md:13.5px; --fs-lg:15px;
+    --fs-xl:18px; --fs-2xl:22px; --fs-3xl:26px;
+    /* 布局 */
+    --side-w:232px; --side-w-collapsed:60px; --topbar-h:56px; --content-max:1360px;
+    --ease:cubic-bezier(.2,.8,.3,1);
+    /* 代码高亮（浅色） */
     --tok-kw:#7c3aed; --tok-str:#15803d; --tok-num:#b45309; --tok-com:#8a909b; --tok-fn:#1d4ed8;
   }
   @media (prefers-color-scheme:dark){
-    :root{
-      --bg:#0c0d10;
-      --card:#111318;
-      --card-2:#181b21;
-      --border:#262b34;
-      --border-strong:#3a414d;
-      --text:#f3f4f6;
-      --muted:#9aa0aa;
-      --muted-2:#6d7480;
-      --brand:#60a5fa;
-      --brand-hover:#3b82f6;
-      --brand-soft:rgba(96,165,250,.13);
-      --brand-line:rgba(96,165,250,.38);
-      --danger:#f87171;
-      --ok:#4ade80;
-      --warn:#fbbf24;
+    :root:not([data-theme="light"]){
+      color-scheme:dark;
+      --bg:#0b0c0f;
+      --card:#121419;
+      --card-2:#191c23;
+      --card-3:#232733;
+      --border:#262a33;
+      --border-strong:#3b414d;
+      --text:#f1f3f6;
+      --muted:#9aa1ad;
+      --muted-2:#6d7481;
+      --brand:#3b82f6;
+      --brand-hover:#60a5fa;
+      --brand-text:#7db4ff;
+      --brand-soft:rgba(59,130,246,.15);
+      --brand-line:rgba(96,165,250,.36);
+      --on-brand:#ffffff;
+      --danger:#f87171; --danger-soft:rgba(248,113,113,.14);
+      --ok:#4ade80;     --ok-soft:rgba(74,222,128,.13);
+      --warn:#fbbf24;   --warn-soft:rgba(251,191,36,.14);
+      --shadow-sm:none;
       --shadow:none;
-      --shadow-pop:0 16px 40px rgba(0,0,0,.46);
-      --tok-kw:#c084fc; --tok-str:#86efac; --tok-num:#fbbf24; --tok-com:#6d7480; --tok-fn:#93c5fd;
+      --shadow-pop:0 20px 48px -12px rgba(0,0,0,.6),0 2px 10px rgba(0,0,0,.45);
+      --ring:0 0 0 3px rgba(96,165,250,.26);
+      --tok-kw:#c084fc; --tok-str:#86efac; --tok-num:#fbbf24; --tok-com:#6d7481; --tok-fn:#93c5fd;
     }
   }
+  :root[data-theme="dark"]{
+    color-scheme:dark;
+    --bg:#0b0c0f;
+    --card:#121419;
+    --card-2:#191c23;
+    --card-3:#232733;
+    --border:#262a33;
+    --border-strong:#3b414d;
+    --text:#f1f3f6;
+    --muted:#9aa1ad;
+    --muted-2:#6d7481;
+    --brand:#3b82f6;
+    --brand-hover:#60a5fa;
+    --brand-text:#7db4ff;
+    --brand-soft:rgba(59,130,246,.15);
+    --brand-line:rgba(96,165,250,.36);
+    --on-brand:#ffffff;
+    --danger:#f87171; --danger-soft:rgba(248,113,113,.14);
+    --ok:#4ade80;     --ok-soft:rgba(74,222,128,.13);
+    --warn:#fbbf24;   --warn-soft:rgba(251,191,36,.14);
+    --shadow-sm:none;
+    --shadow:none;
+    --shadow-pop:0 20px 48px -12px rgba(0,0,0,.6),0 2px 10px rgba(0,0,0,.45);
+    --ring:0 0 0 3px rgba(96,165,250,.26);
+    --tok-kw:#c084fc; --tok-str:#86efac; --tok-num:#fbbf24; --tok-com:#6d7481; --tok-fn:#93c5fd;
+  }
+
+  /* ---------- 2. 基础 ---------- */
+  *{box-sizing:border-box}
   html,body{height:100%;overflow:hidden}
-  body{background:var(--bg);color:var(--text);
-    font:13px/1.6 system-ui,-apple-system,"Segoe UI","Inter","PingFang SC","Microsoft YaHei",sans-serif;
-    letter-spacing:0;-webkit-font-smoothing:antialiased}
-  a{color:var(--brand)}
-  .topbar{height:54px;padding:0 18px;gap:14px;background:var(--card);border-bottom:1px solid var(--border)}
-  .logo{font-size:14px;font-weight:650;letter-spacing:-.01em}
-  .logo .brand b{font-size:14px;letter-spacing:-.01em}
-  .search{max-width:320px}
-  .search input{height:32px;background:var(--card-2);border-color:transparent;border-radius:7px}
-  .search input:focus{background:var(--card);border-color:var(--brand);outline:2px solid var(--brand-line)}
-  .chip{height:24px;padding:0 9px;border-radius:6px;background:var(--card-2);border-color:var(--border);
-    color:var(--muted);font-size:11px;font-weight:600}
-  .chip.ok{background:color-mix(in srgb,var(--ok) 13%,transparent);color:var(--ok);border-color:transparent}
-  .chip.warn{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn);border-color:transparent}
-  .who{font-size:12px;color:var(--muted)}
-  .avatar{width:26px;height:26px;background:var(--brand-soft);color:var(--brand);font-size:11px}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:400 var(--fs-md)/1.6 var(--sans);
+    -webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;
+    text-rendering:optimizeLegibility}
+  a{color:var(--brand-text);text-decoration:none}
+  a:hover{text-decoration:underline}
+  h1,h2,h3,h4,p{margin:0}
+  .hidden{display:none!important}
+  .grow{flex:1;min-width:0}
+  .spacer{flex:1}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+  .line{display:flex;align-items:center;gap:8px}
+  .meta{color:var(--muted);font-size:var(--fs-sm)}
+  .hint{color:var(--muted);font-size:var(--fs-sm);line-height:1.65}
+  .empty{color:var(--muted);font-size:var(--fs-base);padding:20px 0;text-align:center}
+  .code{font:12px/1.6 var(--mono);background:var(--card-2);border:1px solid var(--border);
+    border-radius:var(--r-sm);padding:8px 10px;word-break:break-all;color:var(--text)}
 
-  .side{width:208px;background:var(--card);border-right:1px solid var(--border)}
-  .side.collapsed{width:56px}
-  .nav{padding:10px 8px;gap:2px}
-  .nav button{height:34px;padding:0 10px;border-radius:7px;color:var(--muted);font-size:13px;font-weight:500}
+  /* ---------- 3. 外壳 ---------- */
+  .shell{display:flex;flex-direction:column;height:100dvh}
+  .body{flex:1;display:flex;min-height:0}
+  .main{flex:1;min-width:0;display:flex;flex-direction:column;overflow:hidden}
+  /* section 必须是受限高度的 flex 容器，否则 .page 的 flex:1 不生效 */
+  .main>section{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;
+    animation:pageIn .26s var(--ease)}
+  .main>section.hidden{display:none!important}
+
+  /* ---------- 4. 顶栏 ---------- */
+  .topbar{height:var(--topbar-h);flex:none;display:flex;align-items:center;gap:14px;padding:0 22px;
+    border-bottom:1px solid var(--border);background:var(--card);position:relative;z-index:20}
+  .logo{display:flex;align-items:center;gap:10px;white-space:nowrap;flex:none}
+  .logo .mark{width:28px;height:28px;border-radius:8px;flex:none;color:#fff;
+    background:linear-gradient(140deg,#4d7cfe,#2563eb 60%,#1d4ed8);
+    display:flex;align-items:center;justify-content:center;
+    box-shadow:0 2px 6px rgba(37,99,235,.28),inset 0 1px 0 rgba(255,255,255,.25)}
+  .logo .mark svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:2;
+    stroke-linecap:round;stroke-linejoin:round}
+  .logo .brand{display:flex;flex-direction:column;line-height:1.2;min-width:0}
+  .logo .brand b{font-size:14px;font-weight:650;letter-spacing:-.01em}
+  .logo .brand i{font-style:normal;font-size:10.5px;color:var(--muted-2);font-weight:500;
+    font-variant-numeric:tabular-nums}
+  .topbar .spacer{flex:1}
+  .topbar-right{display:flex;align-items:center;gap:10px;flex:none}
+  .who{display:flex;align-items:center;gap:8px;font-size:var(--fs-base);color:var(--muted);
+    white-space:nowrap;max-width:220px}
+  .who #whoText{overflow:hidden;text-overflow:ellipsis}
+  .avatar{width:28px;height:28px;border-radius:50%;background:var(--brand-soft);color:var(--brand-text);
+    display:flex;align-items:center;justify-content:center;font-weight:650;font-size:12px;flex:none;
+    object-fit:cover;border:1px solid var(--brand-line)}
+
+  /* ---------- 5. 侧边导航 ---------- */
+  .side{width:var(--side-w);flex:none;border-right:1px solid var(--border);background:var(--card);
+    display:flex;flex-direction:column;transition:width .18s var(--ease);overflow:hidden}
+  .side.collapsed{width:var(--side-w-collapsed)}
+  .nav{flex:1;padding:12px 10px 10px;display:flex;flex-direction:column;gap:2px;overflow-y:auto;
+    overflow-x:hidden}
+  .nav-group{margin:16px 0 6px;padding:0 11px;font-size:10.5px;font-weight:650;letter-spacing:.07em;
+    color:var(--muted-2);text-transform:uppercase;white-space:nowrap;overflow:hidden;
+    transition:opacity .14s ease,height .18s ease,margin .18s ease}
+  .nav-group:first-child{margin-top:2px}
+  .side.collapsed .nav-group{opacity:0;height:8px;margin:8px 0 0;padding:0}
+  .nav button{display:flex;align-items:center;gap:10px;height:36px;padding:0 11px;border:0;background:transparent;
+    color:var(--muted);border-radius:var(--r-sm);font:inherit;font-size:var(--fs-base);font-weight:500;
+    cursor:pointer;width:100%;text-align:left;white-space:nowrap;flex:none;justify-content:flex-start;
+    transition:background .15s ease,color .15s ease}
   .nav button:hover{background:var(--card-2);color:var(--text)}
-  .nav button:active{transform:none}
-  .nav button.on{background:var(--brand-soft);color:var(--brand);font-weight:650;
+  .nav button.on{background:var(--brand-soft);color:var(--brand-text);font-weight:650;
     box-shadow:inset 2px 0 0 var(--brand)}
-  .nav button.on svg{transform:none}
-  .nav svg{width:16px;height:16px;stroke-width:1.8}
-  .collapser{height:40px;border-top:1px solid var(--border);color:var(--muted);font-size:12px}
-  .collapser:hover{background:var(--card-2);color:var(--text)}
+  .nav svg{width:17px;height:17px;flex:none;stroke:currentColor;fill:none;stroke-width:1.75;
+    stroke-linecap:round;stroke-linejoin:round;transition:transform .16s var(--ease)}
+  .nav button.on svg{transform:scale(1.05)}
+  .nav .label{overflow:hidden;text-overflow:ellipsis;opacity:1;transition:opacity .14s ease}
+  .side.collapsed .label{display:none}
+  .side.collapsed .nav button{justify-content:center;padding:0}
+  .collapser{height:42px;flex:none;border:0;border-top:1px solid var(--border);background:transparent;
+    color:var(--muted);cursor:pointer;font-size:var(--fs-base);display:flex;align-items:center;gap:9px;
+    padding:0 20px;border-radius:0;justify-content:flex-start;
+    transition:color .15s ease,background .15s ease}
+  .collapser svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.8;
+    stroke-linecap:round;stroke-linejoin:round;transition:transform .2s var(--ease);flex:none}
+  .collapser .t{font-size:var(--fs-base)}
+  .collapser:hover{color:var(--text);background:var(--card-2)}
+  .side.collapsed .collapser{padding:0;justify-content:center}
+  .side.collapsed .collapser .t{display:none}
+  .side.collapsed .collapser svg{transform:rotate(180deg)}
 
-  .page{padding:24px 28px 48px}
-  .page-head{margin-bottom:18px}
-  .page-head h1{font-size:21px;font-weight:650;letter-spacing:-.02em}
-  .page-head .sub{font-size:12.5px;color:var(--muted)}
-  .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);
-    box-shadow:none;padding:18px;margin-bottom:14px;transition:border-color .15s ease}
-  .card:hover{border-color:var(--border-strong);box-shadow:none}
-  h2{font-size:12px;color:var(--muted);font-weight:650;letter-spacing:.03em}
-  .card-head{margin-bottom:12px}
+  /* ---------- 6. 页面与卡片 ---------- */
+  .page{flex:1;min-height:0;overflow-y:auto;padding:26px 32px 64px;overscroll-behavior:contain}
+  .page>*{max-width:var(--content-max);margin-left:auto;margin-right:auto}
+  /* 表单型页面收窄阅读宽度，避免控件被拉成一条 */
+  [data-view="settings"] .page>*,[data-view="profile"] .page>*,[data-view="devices"] .page>*{max-width:1120px}
+  .page-head{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding-bottom:16px;margin-bottom:20px;
+    border-bottom:1px solid var(--border)}
+  .page-head h1{font-size:var(--fs-2xl);font-weight:680;letter-spacing:-.025em;line-height:1.25}
+  .page-head .sub{color:var(--muted);font-size:var(--fs-base);margin-top:3px}
+  .page-head .spacer{flex:1}
 
-  .stat-row{grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:14px}
-  .stat-card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);
-    box-shadow:none;padding:15px 16px;gap:12px;transition:border-color .15s ease}
-  .stat-card:hover{transform:none;border-color:var(--border-strong)}
-  .stat-ico{width:34px;height:34px;border-radius:8px;background:var(--card-2);color:var(--brand)}
-  .stat-card .k{font-size:12px;color:var(--muted)}
-  .stat-card .v{font-size:24px;font-weight:650;letter-spacing:-.03em}
-  .stat-card .d{font-size:11px;color:var(--muted-2)}
-  .grid{gap:12px}
-  .settings-grid{grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px 16px}
-  .set-item{padding:10px 0;border-bottom:1px solid var(--border)}
-  .set-item label{font-size:12.5px;color:var(--text)}
-  .set-item .hint{font-size:11px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:var(--r-lg);
+    padding:18px 20px;margin-bottom:16px;box-shadow:var(--shadow-sm)}
+  .card:last-child{margin-bottom:0}
+  .card-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+  .card-head h2{margin:0;font-size:var(--fs-base);font-weight:650;color:var(--text);letter-spacing:.01em}
+  .card-head .spacer{flex:1}
+  .card-head .meta{font-size:var(--fs-sm)}
+  h2{font-size:var(--fs-base);margin:0 0 10px;color:var(--text);font-weight:650}
+  .danger-zone{border-color:color-mix(in srgb,var(--danger) 32%,var(--border))}
+  .danger-zone .card-head h2{color:var(--danger)}
 
-  .seg,.svc-metrics{background:var(--card-2);border:1px solid var(--border);border-radius:8px;padding:2px}
-  .seg button,.svc-metrics button{height:26px;border-radius:6px;color:var(--muted);font-size:12px;font-weight:500}
-  .seg button:hover,.svc-metrics button:hover{color:var(--text);background:transparent}
-  .seg button.on,.svc-metrics button.on{background:var(--card);color:var(--text);font-weight:600;
-    box-shadow:0 1px 2px rgba(15,23,42,.08)}
-
-  button{height:34px;padding:0 13px;border-radius:7px;background:var(--brand);color:#fff;
-    font-size:12.5px;font-weight:550;transition:background .15s ease,border-color .15s ease,color .15s ease}
+  /* ---------- 7. 按钮 ---------- */
+  button{height:34px;padding:0 14px;border-radius:var(--r-sm);border:1px solid transparent;
+    background:var(--brand);color:var(--on-brand);font:inherit;font-size:var(--fs-base);font-weight:600;
+    cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+    transition:background .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease,transform .1s ease}
   button:hover{background:var(--brand-hover)}
+  button:active{transform:translateY(.5px)}
+  button:focus-visible{outline:none;box-shadow:var(--ring)}
+  button:disabled{opacity:.45;cursor:not-allowed;transform:none}
+  button svg{width:14px;height:14px;flex:none;stroke:currentColor;fill:none;stroke-width:1.9;
+    stroke-linecap:round;stroke-linejoin:round}
   button.ghost{background:var(--card);border-color:var(--border);color:var(--text)}
   button.ghost:hover{background:var(--card-2);border-color:var(--border-strong)}
-  button.danger{background:var(--card);border-color:color-mix(in srgb,var(--danger) 30%,var(--border));color:var(--danger)}
-  button.danger:hover{background:color-mix(in srgb,var(--danger) 8%,transparent);border-color:var(--danger)}
-  button.small{height:28px;padding:0 9px;border-radius:6px;font-size:11.5px}
-  input,select{height:34px;border-radius:7px;border-color:var(--border);background:var(--card);
-    color:var(--text);font-size:12.5px}
-  input:focus,select:focus{border-color:var(--brand);outline:2px solid var(--brand-line)}
+  button.subtle{background:transparent;border-color:transparent;color:var(--muted)}
+  button.subtle:hover{background:var(--card-2);color:var(--text)}
+  button.danger{background:var(--card);border-color:color-mix(in srgb,var(--danger) 30%,var(--border));
+    color:var(--danger)}
+  button.danger:hover{background:var(--danger-soft);border-color:var(--danger)}
+  button.small{height:28px;padding:0 10px;border-radius:var(--r-xs);font-size:var(--fs-sm)}
+  button.icon{width:34px;padding:0}
+  button.icon.small{width:28px}
+  button.block{width:100%}
 
-  .list{gap:6px}
-  .item{padding:10px 12px;border-radius:8px;background:var(--card);border-color:var(--border)}
-  .item:hover{background:var(--card-2);border-color:var(--border-strong)}
-  .item .name{font-size:12.5px;font-weight:550}
-  .meta{font-size:11px;color:var(--muted)}
-  .pill{border-radius:5px;background:var(--card-2);color:var(--muted);font-weight:650}
-  .pill.ok{background:color-mix(in srgb,var(--ok) 13%,transparent);color:var(--ok)}
-  .pill.bad{background:color-mix(in srgb,var(--danger) 13%,transparent);color:var(--danger)}
-  .pill.warn{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn)}
-  .empty{padding:18px 0;color:var(--muted);font-size:12px}
-  .hint{font-size:11.5px;color:var(--muted);line-height:1.65}
-  .code{background:var(--card-2);border-color:var(--border);border-radius:7px}
+  /* ---------- 8. 表单 ---------- */
+  label{display:block;font-size:var(--fs-sm);color:var(--muted);margin:10px 0 5px;font-weight:500}
+  input,select,textarea{width:100%;height:36px;padding:0 12px;border-radius:var(--r-sm);
+    border:1px solid var(--border);background:var(--card);color:var(--text);font:inherit;font-size:var(--fs-base);
+    transition:border-color .15s ease,box-shadow .15s ease,background .15s ease}
+  textarea{height:auto;min-height:76px;padding:10px 12px;line-height:1.6;resize:vertical}
+  input::placeholder,textarea::placeholder{color:var(--muted-2)}
+  input:hover,select:hover,textarea:hover{border-color:var(--border-strong)}
+  input:focus,select:focus,textarea:focus{outline:none;border-color:var(--brand);box-shadow:var(--ring)}
+  input:disabled,select:disabled,textarea:disabled{background:var(--card-2);color:var(--muted);cursor:not-allowed}
+  select{-webkit-appearance:none;appearance:none;padding-right:32px;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238a909b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat:no-repeat;background-position:right 10px center;background-size:14px 14px}
+  input[type="checkbox"],input[type="radio"]{width:16px;height:16px;padding:0;margin:0;flex:0 0 auto;
+    accent-color:var(--brand);vertical-align:-3px;cursor:pointer}
+  input[type="range"]{height:auto;padding:0;border:0;background:transparent;accent-color:var(--brand)}
+  input[type="file"]{height:auto;padding:8px 12px}
+  /* 开关：隐藏原生 input，用 i 画轨道 */
+  .switch{position:relative;display:inline-flex;flex:0 0 auto;cursor:pointer}
+  .switch input[type="checkbox"]{position:absolute;opacity:0;width:0;height:0;margin:0}
+  .switch i{width:38px;height:22px;border-radius:999px;background:var(--card-3);display:inline-block;
+    position:relative;transition:background .2s ease}
+  .switch i::after{content:'';position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;
+    background:#fff;box-shadow:0 1px 3px rgba(15,23,42,.28);transition:transform .22s var(--ease)}
+  .switch input:checked + i{background:var(--brand)}
+  .switch input:checked + i::after{transform:translateX(16px)}
+  .switch input:focus-visible + i{box-shadow:var(--ring)}
 
-  .tabs{border-bottom:1px solid var(--border);margin-bottom:18px}
-  .tabs button{height:34px;font-size:12.5px;color:var(--muted)}
+  /* ---------- 9. 页内 tab / 分段控件 ---------- */
+  .tabs{display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:18px;overflow-x:auto;
+    scrollbar-width:none}
+  .tabs::-webkit-scrollbar{display:none}
+  .tabs button{height:36px;padding:0 13px;border:0;border-bottom:2px solid transparent;background:transparent;
+    color:var(--muted);font:inherit;font-size:var(--fs-base);font-weight:500;cursor:pointer;
+    white-space:nowrap;border-radius:0;margin-bottom:-1px;
+    transition:color .16s ease,border-color .16s ease}
   .tabs button:hover{color:var(--text);background:transparent}
-  .tabs button.on{color:var(--brand);border-bottom-color:var(--brand);font-weight:650}
+  .tabs button.on{color:var(--brand-text);border-bottom-color:var(--brand);font-weight:650}
+  .tab-panel{animation:tabIn .22s var(--ease)}
+  .seg,.svc-metrics{display:inline-flex;background:var(--card-2);border:1px solid var(--border);
+    border-radius:var(--r-sm);padding:2px;gap:2px}
+  .seg button,.svc-metrics button{height:26px;padding:0 10px;border:0;background:transparent;color:var(--muted);
+    font-size:var(--fs-sm);font-weight:500;border-radius:var(--r-xs);cursor:pointer;
+    transition:color .18s ease,background .22s var(--ease),box-shadow .22s ease}
+  .seg button:hover,.svc-metrics button:hover{color:var(--text);background:transparent}
+  .seg button.on,.svc-metrics button.on{background:var(--card);color:var(--text);font-weight:650;
+    box-shadow:0 1px 2px rgba(15,23,42,.10)}
+  .tabs-sub{display:inline-flex;gap:4px;padding:3px;background:var(--card-2);
+    border:1px solid var(--border);border-radius:var(--r-sm);margin-top:14px}
+  .tabs-sub button{border:0;background:transparent;height:28px;padding:0 12px;border-radius:var(--r-xs);
+    font-size:var(--fs-sm);color:var(--muted);cursor:pointer;font-weight:500}
+  .tabs-sub button:hover{color:var(--text)}
+  .tabs-sub button.on{background:var(--card);color:var(--text);font-weight:650;
+    box-shadow:0 1px 2px rgba(15,23,42,.10)}
 
-  .chart-box svg text{font-size:10px}
-  .tip{background:var(--card);border-color:var(--border-strong);border-radius:7px;box-shadow:var(--shadow-pop);
-    font-size:11px;color:var(--text)}
-  .svc-grid{grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
-  .svc-card{border-radius:var(--radius);box-shadow:none;padding:14px 15px}
-  .svc-card:hover{border-color:var(--border-strong)}
-  .svc-name{font-size:12.5px}
-  .svc-total{font-size:15px}
+  /* ---------- 10. 徽标与胶囊 ---------- */
+  .chip{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;border-radius:999px;
+    font-size:var(--fs-xs);font-weight:650;background:var(--card-2);color:var(--muted);white-space:nowrap;
+    border:1px solid var(--border)}
+  .chip.ok{background:var(--ok-soft);color:var(--ok);border-color:transparent}
+  .chip.warn{background:var(--warn-soft);color:var(--warn);border-color:transparent}
+  .pill{display:inline-flex;align-items:center;font-size:10.5px;padding:1px 7px;border-radius:var(--r-xs);
+    background:var(--card-2);color:var(--muted);font-weight:650;white-space:nowrap}
+  .pill.ok{background:var(--ok-soft);color:var(--ok)}
+  .pill.bad{background:var(--danger-soft);color:var(--danger)}
+  .pill.warn{background:var(--warn-soft);color:var(--warn)}
 
-  .chats{background:var(--card)}
-  .chat-list{width:var(--chat-pane-width,300px);background:var(--card);border-right:1px solid var(--border)}
-  .chat-list-head{padding:10px 12px;border-bottom:1px solid var(--border)}
-  .chat-search{padding:10px 12px;border-bottom:1px solid var(--border)}
-  .chat-search input{background:var(--card-2);border-color:transparent;border-radius:7px}
-  .chat-search input:focus{background:var(--card);border-color:var(--brand);outline:2px solid var(--brand-line)}
-  .chat-items{padding:8px}
-  .chat-item{border-radius:8px;padding:9px 10px;margin-bottom:2px;border-color:transparent}
-  .chat-item:hover{background:var(--card-2)}
-  .chat-item.on{background:var(--brand-soft);border-color:transparent}
-  .chat-item .t{font-size:12.5px;font-weight:550}
-  .chat-item .m{font-size:10.5px;color:var(--muted)}
-  .chat-time-sep{font-size:10px;color:var(--muted-2)}
-  .pane-resizer{width:5px;margin-left:-2px}
-  .chat-detail-head{padding:10px 16px;border-bottom:1px solid var(--border);background:var(--card)}
-  .chat-msgs{padding:24px 30px 44px;gap:20px}
-  .msg{font-size:13.5px;line-height:1.75}
-  .msg.user .text{background:var(--brand);color:#fff;border-radius:18px 18px 4px 18px;padding:10px 15px}
-  .msg.assistant .text{background:transparent;border:0;border-radius:0;padding:0;max-width:min(780px,100%)}
-  .msg .think{background:var(--card-2);border-color:var(--border);border-radius:8px}
-  .msg .md-code{background:var(--card-2);border-color:var(--border);border-radius:8px}
-  .msg .md-code-bar{border-bottom-color:var(--border)}
-  .msg .thumb{border-radius:8px;box-shadow:none}
-  .msg .thumb:hover{transform:none;box-shadow:none}
-  .msg .file{border-radius:6px}
-  .msg .tool-search{border-color:var(--border);background:var(--card)}
-  .msg .tool-search-list .sr{background:var(--card);border-color:var(--border)}
-  .msg .tool-search-list .sr:hover{background:var(--card-2);border-color:var(--border-strong)}
-  .detail-empty{color:var(--muted)}
-  .detail-empty .t{color:var(--text);font-weight:600}
+  /* ---------- 11. 列表与条目 ---------- */
+  .list{display:flex;flex-direction:column;gap:7px}
+  .item{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--border);
+    border-radius:var(--r-sm);min-width:0;background:var(--card);
+    transition:border-color .15s ease,background .15s ease}
+  .item:hover{background:var(--card-2);border-color:var(--border-strong)}
+  .item .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    font-weight:550;font-size:var(--fs-base)}
+  /* 行内说明可能很长（邮箱 / 余额），必须可收缩，否则窄屏会把右侧按钮挤出卡片 */
+  .item .meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-  .storage-flex{gap:20px}
-  .donut-center .dc-v{font-size:15px}
+  /* ---------- 12. 指标卡 ---------- */
+  .stat-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px;margin-bottom:16px}
+  .stat-card{background:var(--card);border:1px solid var(--border);border-radius:var(--r-lg);
+    padding:16px 18px;box-shadow:var(--shadow-sm);display:flex;gap:12px;align-items:flex-start;
+    transition:border-color .16s ease}
+  .stat-card:hover{border-color:var(--border-strong)}
+  .stat-ico{width:34px;height:34px;flex:none;border-radius:var(--r-sm);display:flex;align-items:center;
+    justify-content:center;background:var(--brand-soft);color:var(--brand-text)}
+  .stat-ico svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.8;
+    stroke-linecap:round;stroke-linejoin:round}
+  .stat-card .k{color:var(--muted);font-size:var(--fs-sm);font-weight:500}
+  .stat-card .v{font-size:var(--fs-3xl);font-weight:680;font-variant-numeric:tabular-nums;
+    letter-spacing:-.035em;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .stat-card .d{color:var(--muted-2);font-size:var(--fs-xs);margin-top:1px}
+  .stat-label{font-size:var(--fs-xs);color:var(--muted);margin-bottom:2px}
+  .stat{font-size:var(--fs-2xl);font-weight:680;font-variant-numeric:tabular-nums;letter-spacing:-.03em}
+
+  /* ---------- 13. 设置行（开关 / 数值） ---------- */
+  .settings-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+  .set-group{grid-column:1/-1;display:flex;align-items:center;gap:10px;font-size:10.5px;font-weight:650;
+    letter-spacing:.07em;color:var(--muted-2);text-transform:uppercase;margin-top:6px}
+  .set-group::after{content:'';flex:1;height:1px;background:var(--border)}
+  .set-group:first-child{margin-top:0}
+  .set-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 16px;align-items:center;
+    padding:12px 14px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--card);
+    transition:border-color .15s ease,background .15s ease}
+  .set-item:hover{border-color:var(--border-strong)}
+  .set-item label{grid-column:1;grid-row:1;margin:0;font-size:var(--fs-base);font-weight:600;color:var(--text);
+    display:flex;align-items:center;gap:8px}
+  .set-item .control{grid-column:2;grid-row:1 / span 2;display:flex;align-items:center;justify-content:flex-end;gap:6px}
+  .set-item .control input,.set-item .control select{width:132px;height:32px;text-align:right}
+  .set-item .control input[type="checkbox"]{width:16px;height:16px}
+  .set-item .hint{grid-column:1;grid-row:2;margin:0;font-size:var(--fs-xs);color:var(--muted-2);line-height:1.55}
+  .set-item .unit{font-size:var(--fs-xs);color:var(--muted);flex:none}
+  /* 设置卡片（开关行） */
+  .set-card{margin-top:14px;border:1px solid var(--border);border-radius:var(--r-md);overflow:hidden;
+    background:var(--card)}
+  .set-title{padding:10px 14px;font-size:var(--fs-sm);font-weight:650;background:var(--card-2);
+    border-bottom:1px solid var(--border);color:var(--text)}
+  .set-row{display:flex;align-items:center;gap:16px;padding:12px 14px;border-bottom:1px solid var(--border)}
+  .set-row:last-of-type{border-bottom:0}
+  .set-text{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+  .set-text b{font-size:var(--fs-base);font-weight:600}
+  .set-text span{font-size:var(--fs-xs);color:var(--muted);line-height:1.5}
+  .set-input{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+  .set-input input{width:96px;height:32px;text-align:right}
+  .set-input em{font-style:normal;font-size:var(--fs-xs);color:var(--muted)}
+  .set-foot{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--card-2)}
+
+  /* ---------- 14. 令牌表单 ---------- */
+  .token-form{padding:8px 0 2px}
+  .token-caps{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+  .token-caps .pill{font-size:10px;padding:1px 6px}
+  #runtimeInfo{grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
+  #runtimeInfo>div{min-width:0}
+  #runtimeInfo>div>div:last-child{word-break:break-all;font-size:var(--fs-sm);line-height:1.55;
+    font-family:var(--mono);color:var(--text)}
+  /* 卡片里直接铺满的控件收窄，避免一条输入框横跨整屏 */
+  .card>select,.card>input:not([type=checkbox]):not([type=range]){max-width:440px}
+  .id-local{margin-top:10px}
+  .upd-progress{margin-top:12px}
+
+
+  /* ---------- 15. 图表与悬浮提示 ---------- */
+  .chart-box{width:100%;position:relative}
+  .chart-box svg{display:block;width:100%;overflow:visible}
+  .chart-box svg text{font-size:10px;font-family:var(--sans)}
+  .legend{display:flex;gap:12px;flex-wrap:wrap}
+  .legend span{display:inline-flex;align-items:center;gap:5px;font-size:var(--fs-xs);color:var(--muted)}
+  .legend i{width:8px;height:8px;border-radius:2px;display:inline-block}
+  .tip{position:absolute;pointer-events:none;background:var(--card);border:1px solid var(--border-strong);
+    border-radius:var(--r-sm);padding:6px 9px;font-size:var(--fs-xs);box-shadow:var(--shadow-pop);
+    white-space:nowrap;transform:translate(-50%,-125%);opacity:0;transition:opacity .12s;z-index:5;
+    line-height:1.55;color:var(--text)}
+  .tip.show{opacity:1}
+  .tip b{font-weight:650}
+  .tip-bar{transform:translate(-50%,8px)}
+  .tip .tip-rows{display:flex;flex-direction:column;gap:2px;margin-top:3px}
+  .tip .tip-rows i{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:5px}
+  .tip .tip-sum{margin-top:4px;padding-top:3px;border-top:1px solid var(--border);color:var(--muted);
+    font-size:10.5px}
+  .svc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+  .svc-card{background:var(--card);border:1px solid var(--border);border-radius:var(--r-lg);padding:15px 16px;
+    box-shadow:var(--shadow-sm);display:flex;flex-direction:column;gap:8px}
+  .svc-top{display:flex;align-items:center;gap:8px;min-width:0}
+  .svc-dot{width:8px;height:8px;border-radius:3px;flex:none}
+  .svc-name{font-weight:650;font-size:var(--fs-base);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .svc-total{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:680;font-size:var(--fs-lg)}
+  .svc-sub{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+  /* ---------- 16. 存储环形图 ---------- */
+  .storage-flex{display:flex;gap:24px;align-items:center;flex-wrap:wrap;margin:6px 0 4px}
+  .donut-wrap{position:relative;width:136px;height:136px;flex:none}
+  .donut{width:136px;height:136px;transform:rotate(-90deg)}
+  .donut circle{transition:stroke-dasharray .5s var(--ease),stroke-width .15s ease}
+  .donut circle.seg:hover{stroke-width:15}
+  .donut-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;pointer-events:none;gap:1px}
+  .donut-center .dc-v{font-size:var(--fs-lg);font-weight:680;letter-spacing:-.02em;
+    font-variant-numeric:tabular-nums}
   .donut-center .dc-k{font-size:10px;color:var(--muted)}
-  .maint-item{border-radius:8px;background:var(--card);padding:12px 13px}
-  .maint-item:hover{background:var(--card-2);border-color:var(--border-strong)}
-  .up-row{border-radius:8px;background:var(--card)}
-  .up-row:hover{border-color:var(--border-strong)}
-  .up-rank{border-radius:6px;background:var(--card-2);color:var(--brand)}
-  .chat-menu{background:var(--card);border-color:var(--border-strong);box-shadow:var(--shadow-pop);border-radius:9px}
-  .chat-menu button:hover{background:var(--card-2)}
-  .chat-menu button.danger:hover{background:color-mix(in srgb,var(--danger) 9%,transparent)}
-  .multi-bar{background:var(--card-2);border-bottom-color:var(--border)}
-  .import-bar{background:var(--card-2);border-bottom-color:var(--border)}
-  .import-track{background:color-mix(in srgb,var(--brand) 14%,transparent)}
-  dialog{border:1px solid var(--border);border-radius:12px;background:var(--card);color:var(--text);
-    box-shadow:var(--shadow-pop);padding:0}
-  dialog::backdrop{background:rgba(15,23,42,.32)}
-  .toast{background:var(--text);color:var(--bg);border:0;border-radius:8px;box-shadow:var(--shadow-pop);
-    font-size:12.5px}
-  .login{background:var(--bg)}
-  .login .card{max-width:360px;padding:28px;box-shadow:none}
-  .login h1{font-size:20px;letter-spacing:-.02em}
-  .danger-zone{border-color:color-mix(in srgb,var(--danger) 30%,var(--border))}
+  .storage-legend{display:flex;flex-direction:column;gap:9px;flex:1;min-width:180px}
+  .storage-legend .lg{display:flex;align-items:center;gap:9px;font-size:var(--fs-base)}
+  .storage-legend .lg i{width:9px;height:9px;border-radius:3px;flex:none}
+  .storage-legend .lg .lg-k{color:var(--muted)}
+  .storage-legend .lg .lg-v{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:650}
+  .storage-legend .lg .lg-p{color:var(--muted-2);font-size:var(--fs-xs);width:46px;text-align:right;flex:none}
 
-  @media (prefers-reduced-motion:reduce){
-    .main>section,.tab-panel,.chat-item.fresh,.chat-items.switching,.multi-bar,.chat-menu{animation:none!important}
-    .side,.nav button,.card,.stat-card,.chat-item,.donut circle{transition:none!important}
-  }
-  @media (max-width:900px){
-    .side{width:56px}
-    .side .label{display:none}
-    .topbar{padding:0 12px}
-    .page{padding:18px 14px 36px}
-    .chat-list{width:220px}
-    .search{display:none}
-    .logo .brand i{display:none}
-  }
+  /* ---------- 17. 附件压缩 ---------- */
+  .cz-card{padding-bottom:18px}
+  .cz-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  @media (max-width:620px){.cz-stats{grid-template-columns:1fr}}
+  .cz-stat{display:flex;flex-direction:column;gap:5px;padding:14px 16px;border:1px solid var(--border);
+    border-radius:var(--r-md);background:var(--card-2)}
+  .cz-stat i{font-style:normal;font-size:var(--fs-xs);color:var(--muted);letter-spacing:.02em}
+  .cz-stat b{font-size:var(--fs-xl);font-weight:650;font-family:var(--mono);letter-spacing:-.02em}
+  .cz-options{margin-top:14px;padding:14px;border:1px solid var(--border);border-radius:var(--r-md);
+    background:var(--card-2)}
+  .cz-options-head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+  .cz-options-head b{font-size:var(--fs-base)}
+  .cz-options-head .meta{margin-left:auto;font-size:var(--fs-xs)}
+  .cz-presets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+  @media (max-width:900px){.cz-presets{grid-template-columns:1fr}}
+  .cz-preset{display:flex;flex-direction:column;gap:6px;padding:14px 16px;border:1px solid var(--border);
+    border-radius:var(--r-md);cursor:pointer;background:var(--card);
+    transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease}
+  .cz-preset:hover{border-color:var(--border-strong);transform:translateY(-1px)}
+  .cz-preset.on{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
+  .cz-preset .t{display:flex;align-items:center;gap:8px;font-size:var(--fs-md);font-weight:650}
+  .cz-preset .t em{font-style:normal;font-size:10.5px;font-weight:650;color:var(--brand-text);
+    background:var(--brand-soft);border-radius:999px;padding:1px 8px}
+  .cz-preset .d{font-size:var(--fs-sm);color:var(--muted);line-height:1.65}
+  .cz-preset .f{display:flex;gap:12px;flex-wrap:wrap;font-size:10.5px;color:var(--muted-2);
+    font-variant-numeric:tabular-nums}
+  .cz-custom{display:flex;flex-direction:column;gap:12px;padding:14px 16px;border:1px dashed var(--border-strong);
+    border-radius:var(--r-md);background:var(--card);margin-top:10px}
+  .cz-field{display:flex;align-items:center;gap:10px;font-size:var(--fs-sm);color:var(--muted)}
+  .cz-field span{width:82px;flex:0 0 auto}
+  .cz-field input[type=range]{flex:1;min-width:0}
+  .cz-field b{width:46px;text-align:right;font-family:var(--mono);font-size:var(--fs-sm);color:var(--text)}
+  .cz-field em{font-style:normal;font-size:10.5px;color:var(--muted-2)}
+  .cz-field select,.cz-field input[type=number]{flex:1;min-width:0}
+  .cz-runbar{display:flex;flex-wrap:wrap;align-items:center;gap:14px;margin-top:14px;
+    padding:14px 16px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--card-2)}
+  .cz-runbar .cz-progress{flex:1 1 100%;margin:0}
+  .cz-runbar .cz-result{flex:1 1 100%;min-height:0;padding:0;border:0;background:transparent;
+    font-size:var(--fs-sm);color:var(--muted);line-height:1.6}
+  .cz-speed{display:flex;align-items:center;gap:12px;font-size:var(--fs-sm);color:var(--muted)}
+  .cz-speed .lb{width:82px;flex:0 0 auto}
+  .cz-seg{display:inline-flex;border:1px solid var(--border);border-radius:var(--r-sm);overflow:hidden;
+    background:var(--card)}
+  .cz-seg button{height:30px;border:0;background:transparent;color:var(--muted);font-size:var(--fs-sm);
+    padding:0 14px;cursor:pointer;border-right:1px solid var(--border);font-weight:500;border-radius:0}
+  .cz-seg button:last-child{border-right:0}
+  .cz-seg button:hover{background:var(--card-2);color:var(--text)}
+  .cz-seg button.on{background:var(--brand);color:var(--on-brand);font-weight:650}
+  .cz-actions{display:flex;gap:10px;flex-wrap:wrap;margin-left:auto}
+  .cz-actions button{min-width:108px}
 
-  /* === 对话渲染修正：统一阅读栏宽，思考不分栏，公式可横向滚动 === */
-  .chat-msgs{align-items:flex-start;padding:26px 28px 56px;gap:24px;scroll-padding-bottom:28px}
-  .msg{max-width:min(840px,100%)}
-  .msg.user{align-self:flex-end}
-  .msg.assistant{align-self:flex-start;width:min(840px,100%);max-width:100%}
-  .msg.assistant .text{width:100%;max-width:100%}
-  .msg .think{width:100%;max-width:100%;margin:0 0 10px;background:transparent;
-    border:1px dashed var(--border-strong);border-radius:10px}
-  .msg .think summary{padding:7px 11px;font-size:11.5px;color:var(--muted)}
-  .msg .think .think-body{padding:2px 12px 12px;font-size:12.5px;line-height:1.7;font-family:inherit;
-    color:var(--muted);white-space:normal;max-height:340px;overflow:auto}
-  .msg .think .think-body .md-p{margin:0 0 8px;color:var(--muted)}
-  .msg .think .think-body .md-p:last-child{margin-bottom:0}
-  .msg .think .think-body .md-h{color:var(--muted);margin:10px 0 6px}
-  .msg .think .think-body .md-code{background:color-mix(in srgb,var(--text) 4%,transparent)}
-  .msg .think .think-body .md-inline-code{background:color-mix(in srgb,var(--text) 8%,transparent)}
-  .math-block{margin:12px 0;overflow-x:auto;overflow-y:hidden;text-align:center;padding:4px 0}
-  .katex-display{margin:0;overflow-x:auto;overflow-y:hidden;padding-bottom:2px}
-  .msg .md-code,.msg .md-table{max-width:100%}
-  @media (max-width:900px){
-    .chat-msgs{padding:18px 14px 42px;gap:18px}
-    .msg,.msg.assistant{width:100%;max-width:100%}
-    .msg.user .text{max-width:92%}
+  /* ---------- 18. 维护操作 ---------- */
+  .maint-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
+  .maint-item{display:flex;flex-direction:column;gap:7px;padding:14px 15px;border:1px solid var(--border);
+    border-radius:var(--r-md);background:var(--card);transition:border-color .15s ease,background .15s ease}
+  .maint-item:hover{border-color:var(--border-strong);background:var(--card-2)}
+  .maint-item .mi-head{display:flex;align-items:center;gap:8px}
+  .maint-item .mi-name{font-size:var(--fs-base);font-weight:650}
+  .maint-item .mi-desc{font-size:var(--fs-sm);color:var(--muted);line-height:1.6;flex:1}
+  .maint-item .mi-foot{display:flex;align-items:center;gap:8px;margin-top:2px}
+  .maint-item .mi-result{font-size:var(--fs-xs);color:var(--ok);flex:1;min-width:0;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap}
+  .maint-item.danger{border-color:color-mix(in srgb,var(--danger) 26%,var(--border))}
+  .maint-item.danger .mi-name{color:var(--danger)}
+
+  /* ---------- 19. 上游编排画布 ---------- */
+  .board-card{padding-bottom:0;overflow:hidden}
+  .board-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .board-body{display:grid;grid-template-columns:minmax(0,1fr) 236px;border-top:1px solid var(--border)}
+  .board-main{padding:16px 18px 20px;min-width:0;min-height:0;overflow-x:auto}
+  .board-root{display:flex;align-items:baseline;gap:8px;margin-bottom:10px}
+  .board-root b{font-size:var(--fs-base);font-weight:650}
+  .board-root span{font-size:var(--fs-xs);color:var(--muted-2)}
+  .board-rails{display:grid;grid-template-columns:repeat(4,minmax(190px,1fr));gap:10px;margin-bottom:2px}
+  .rail{text-align:center;padding:6px 0 9px;border-bottom:1px solid var(--border);position:relative}
+  .rail b{display:block;font-size:var(--fs-sm);font-weight:650;color:var(--text)}
+  .rail i{display:block;font-style:normal;font-size:10px;color:var(--muted-2);margin-top:1px}
+  .rail::after{content:'';position:absolute;left:50%;bottom:-7px;width:1px;height:6px;background:var(--border)}
+  .board-lanes{display:grid;grid-template-columns:repeat(4,minmax(190px,1fr));gap:8px 10px;
+    align-items:stretch;padding-top:10px}
+  .cell[data-cap="files"],.cell[data-cap="search"],.cell[data-cap="speech"]{
+    border-left:1px dashed color-mix(in srgb,var(--border) 75%,transparent);padding-left:10px}
+  /* 每个格子固定高度，空槽也画虚线框——像表格一样确定落点 */
+  .cell{position:relative;display:flex;flex-direction:column;justify-content:center;
+    min-height:58px;border-radius:var(--r-sm);min-width:0}
+  .cell-slot{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    border:1px dashed color-mix(in srgb,var(--border-strong) 70%,transparent);border-radius:var(--r-sm);
+    font-size:var(--fs-xs);color:var(--muted-2);
+    transition:border-color .14s ease,background .14s ease,color .14s ease}
+  .cell:hover .cell-slot{border-color:var(--border-strong);color:var(--muted)}
+  .cell.over-top .cell-slot,.cell.over-bottom .cell-slot{
+    border-color:var(--brand);background:var(--brand-soft);color:var(--brand-text)}
+  .cell.over-top::before,.cell.over-bottom::after{content:'';position:absolute;left:2px;right:2px;height:2px;
+    background:var(--brand);border-radius:2px;box-shadow:0 0 0 3px var(--brand-soft);z-index:3}
+  .cell.over-top::before{top:-5px}
+  .cell.over-bottom::after{bottom:-5px}
+  .blk{min-height:52px;justify-content:center}
+  .blk{position:relative;display:flex;flex-direction:column;gap:2px;padding:8px 24px 8px 12px;
+    border-radius:var(--r-sm);border:1px solid var(--border);background:var(--card);cursor:grab;
+    box-shadow:var(--shadow-sm);
+    transition:transform .12s ease,box-shadow .12s ease,border-color .12s ease}
+  .blk::before{content:'';position:absolute;left:0;top:7px;bottom:7px;width:3px;
+    border-radius:0 3px 3px 0;background:var(--accent,#c7d2fe)}
+  .blk:hover{transform:translateY(-1px);box-shadow:var(--shadow);border-color:var(--border-strong)}
+  .blk.dragging{opacity:.35}
+  .blk.off{opacity:.6}
+  .blk .bt{font-size:var(--fs-sm);font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    display:flex;align-items:center;gap:6px}
+  .blk .bs{font-size:10.5px;color:var(--muted);display:flex;gap:6px;align-items:center;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .blk .dots{position:absolute;top:4px;right:4px;border:0;background:transparent;height:auto;width:auto;
+    color:var(--muted-2);cursor:pointer;padding:4px 6px;border-radius:var(--r-xs);font-size:12px;
+    line-height:1;letter-spacing:1px;opacity:.5;transition:opacity .12s,background .12s}
+  .blk:hover .dots{opacity:1}
+  .blk .dots:hover{background:var(--card-2);color:var(--text)}
+  .board-pool{border-left:1px solid var(--border);background:var(--card-2);padding:16px 12px;
+    display:flex;flex-direction:column;gap:8px;min-width:0}
+  .pool-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px;
+    font-size:var(--fs-sm);font-weight:650}
+  .pool-items{display:flex;flex-direction:column;gap:6px;min-height:60px;padding:0;border-radius:var(--r-sm)}
+  .pool-items.over{outline:1px dashed var(--brand-line);outline-offset:3px}
+  .pool-chip{position:relative;display:flex;flex-direction:column;gap:1px;padding:7px 9px 7px 14px;
+    border-radius:var(--r-sm);border:1px solid var(--border);background:var(--card);cursor:grab;
+    transition:transform .12s,box-shadow .12s,border-color .12s}
+  .pool-chip::before{content:'';position:absolute;left:0;top:6px;bottom:6px;width:3px;border-radius:0 3px 3px 0;
+    background:var(--accent,#c7d2fe)}
+  .pool-chip:hover{transform:translateY(-1px);box-shadow:var(--shadow);border-color:var(--border-strong)}
+  .pool-chip .n{font-size:var(--fs-sm);font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pool-chip .s{font-size:10px;color:var(--muted)}
+  .pool-tip{font-size:10px;color:var(--muted-2);line-height:1.6;margin-top:auto}
+  .pool-empty{font-size:var(--fs-xs);color:var(--muted-2);text-align:center;padding:20px 6px;line-height:1.6}
+  /* 空槽右上角的 + */
+  .slot-add{position:absolute;top:4px;right:4px;width:20px;height:20px;border-radius:var(--r-xs);
+    border:1px solid var(--border);background:var(--card);color:var(--muted);font-size:13px;
+    line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;
+    opacity:.5;padding:0;transition:opacity .12s ease,background .12s ease,color .12s ease,border-color .12s ease}
+  .cell:hover .slot-add,.lane-slot:hover .slot-add{opacity:1}
+  .slot-add:hover{background:var(--brand);border-color:var(--brand);color:var(--on-brand)}
+  @media (max-width:1080px){
+    .board-body{grid-template-columns:minmax(0,1fr)}
+    .board-pool{border-left:0;border-top:1px solid var(--border)}
+    .pool-items{flex-direction:row;flex-wrap:wrap}
+    .pool-chip{min-width:140px;flex:1}
   }
-  /* 官方聊天记录：左侧功能块 + 右侧列表 */
+  @media (max-width:820px){.board-rails,.board-lanes{grid-template-columns:repeat(2,1fr)}}
+  @media (max-width:1100px){
+    .board-rails,.board-lanes{min-width:820px}
+    .slot-add{opacity:.7}
+  }
+  /* 详情 / 选择弹层 */
+  .chip-box{display:flex;flex-wrap:wrap;gap:6px;min-height:40px;padding:8px 10px;border:1px solid var(--border);
+    border-radius:var(--r-sm);background:var(--card-2)}
+  .chip-box:empty::before{content:'还没有模型';font-size:var(--fs-xs);color:var(--muted-2)}
+  .chip-tag{display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-sm);padding:4px 9px;
+    border-radius:999px;background:var(--brand-soft);border:1px solid var(--brand-line);color:var(--brand-text)}
+  .chip-tag button{border:0;background:transparent;color:inherit;cursor:pointer;font-size:12px;line-height:1;
+    padding:0;height:auto;width:auto}
+  .pick-wrap{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+  .pick-chip{font-size:var(--fs-sm);padding:5px 11px;border-radius:999px;border:1px solid var(--border);
+    background:var(--card-2);color:var(--text);cursor:pointer;height:auto;font-weight:500}
+  .pick-chip:hover{border-color:var(--border-strong)}
+  .pick-chip.on{background:var(--brand-soft);border-color:var(--brand-line);color:var(--brand-text);font-weight:650}
+  .pick-row{display:block;width:100%;height:auto;min-height:46px;text-align:left;padding:10px 12px;margin-top:6px;
+    border-radius:var(--r-sm);border:1px solid var(--border);background:var(--card-2);
+    font-size:var(--fs-base);cursor:pointer;line-height:1.5;justify-content:flex-start;font-weight:500}
+  .pick-row:hover{border-color:var(--brand);background:var(--brand-soft)}
+  .pick-row b{display:block;font-size:var(--fs-base);font-weight:650;color:var(--text)}
+  .pick-row .pick-meta{display:block;font-size:var(--fs-xs);color:var(--muted);margin-top:2px}
+  .bx-mask{position:fixed;inset:0;background:rgba(15,23,42,.36);backdrop-filter:blur(3px);
+    display:flex;align-items:center;justify-content:center;z-index:80;animation:bxFade .16s ease;padding:16px}
+  .bx-card{width:min(460px,100%);background:var(--card);border:1px solid var(--border);border-radius:var(--r-lg);
+    padding:20px;box-shadow:var(--shadow-pop);animation:bxPop .2s var(--ease)}
+  .bx-card h3{font-size:var(--fs-lg);font-weight:650;margin-bottom:3px}
+  .bx-card .bx-sub{font-size:var(--fs-sm);color:var(--muted);margin-bottom:14px}
+  .bx-row{display:flex;justify-content:space-between;gap:12px;font-size:var(--fs-base);padding:7px 0;
+    border-bottom:1px dashed var(--border)}
+  .bx-row:last-of-type{border-bottom:0}
+  .bx-row span:first-child{color:var(--muted)}
+  .bx-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}
+
+  /* ---------- 20. 连通性检测 ---------- */
+  .probe-card{margin-bottom:16px}
+  .probe-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px}
+  .probe-row{display:flex;align-items:center;gap:10px;padding:9px 11px;border-radius:var(--r-sm);
+    border:1px solid var(--border);background:var(--card-2);min-width:0}
+  .probe-dot{width:8px;height:8px;border-radius:50%;background:var(--muted-2);flex:0 0 auto}
+  .probe-dot[data-state="ok"]{background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}
+  .probe-dot[data-state="warn"]{background:var(--warn);box-shadow:0 0 0 3px var(--warn-soft)}
+  .probe-dot[data-state="fail"]{background:var(--danger);box-shadow:0 0 0 3px var(--danger-soft)}
+  .probe-dot[data-state="running"]{background:var(--brand);animation:pulse .9s ease-in-out infinite}
+  .probe-main{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
+  .probe-main b{font-size:var(--fs-base);font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .probe-main span{font-size:10.5px;color:var(--muted)}
+  .probe-result{font-size:var(--fs-xs);color:var(--muted);max-width:180px;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap;flex:0 0 auto}
+  @media (max-width:1200px){.probe-list{grid-template-columns:1fr}}
+
+  /* ---------- 21. DS 独立路线 ---------- */
+  .lane-card{margin-bottom:16px}
+  .lane-columns{display:grid;grid-template-columns:1fr 1fr;gap:12px;min-width:0}
+  @media (max-width:1100px){.lane-columns{grid-template-columns:1fr}}
+  .lane-layout{display:grid;grid-template-columns:minmax(0,3fr) minmax(190px,1fr);gap:12px}
+  .lane-box{position:relative;border:1px dashed var(--border-strong);border-radius:var(--r-md);padding:12px;
+    background:var(--card-2);min-height:150px;min-width:0}
+  .lane-box-head{display:flex;align-items:center;gap:8px;font-size:var(--fs-xs);color:var(--muted);
+    margin-bottom:10px}
+  .lane-box-head em{font-style:normal;color:var(--muted-2);font-size:10.5px}
+  .lane-clear{font-size:var(--fs-xs);padding:4px 10px;border-radius:var(--r-xs);line-height:1.5;height:auto;
+    border:1px solid var(--border);background:var(--card);color:var(--muted);cursor:pointer;font-weight:500}
+  .lane-clear:hover{border-color:var(--danger);color:var(--danger);background:var(--danger-soft)}
+  .lane-track{display:flex;flex-direction:column;gap:6px;min-height:46px;border-radius:var(--r-sm)}
+  .lane-track.over{outline:1px dashed var(--brand-line);outline-offset:3px}
+  .lane-node{position:relative;display:flex;flex-direction:column;gap:1px;padding:9px 46px 9px 12px;
+    border-radius:var(--r-sm);border:1px solid var(--border);background:var(--card);cursor:grab;
+    box-shadow:var(--shadow-sm);transition:border-color .12s ease,box-shadow .12s ease,transform .12s ease}
+  .lane-node:hover{border-color:var(--border-strong);transform:translateY(-1px)}
+  .lane-node::before{content:'';position:absolute;left:0;top:7px;bottom:7px;width:3px;
+    border-radius:0 3px 3px 0;background:var(--accent,#818cf8)}
+  .lane-node.dragging{opacity:.35}
+  .lane-node.off{opacity:.6}
+  .lane-node.over-top{box-shadow:0 -2px 0 var(--brand)}
+  .lane-node.over-bottom{box-shadow:0 2px 0 var(--brand)}
+  .lane-node b{font-size:var(--fs-sm);font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .lane-node span{font-size:10.5px;color:var(--muted)}
+  .lane-node .dots,.lane-node .lane-x{position:absolute;top:50%;transform:translateY(-50%);
+    border:0;background:transparent;color:var(--muted-2);cursor:pointer;border-radius:var(--r-xs);
+    padding:4px 6px;line-height:1;font-size:12px;height:auto;width:auto}
+  .lane-node .dots{right:26px}
+  .lane-node .lane-x{right:4px;font-size:13px;color:var(--muted)}
+  .lane-node .dots:hover,.lane-node .lane-x:hover{background:var(--card-2);color:var(--text)}
+  .lane-slot{position:relative;display:flex;align-items:center;justify-content:center;
+    min-height:46px;border:1px dashed var(--border-strong);border-radius:var(--r-sm);color:var(--muted-2);
+    font-size:var(--fs-xs);transition:border-color .12s ease,color .12s ease,background .12s ease}
+  .lane-slot:hover{border-color:var(--border-strong);color:var(--muted)}
+  .lane-slot.over{border-color:var(--brand);color:var(--brand-text);background:var(--brand-soft)}
+  .lane-pool{display:flex;flex-direction:column;gap:8px;border:1px dashed var(--border-strong);
+    border-radius:var(--r-md);padding:12px;background:var(--card-2)}
+  .lane-pool.over{border-color:var(--brand)}
+  .lane-group{display:flex;flex-direction:column;gap:6px}
+  .lane-group + .lane-group{margin-top:2px;padding-top:8px;border-top:1px dashed var(--border)}
+  .lane-group-head{font-size:10px;font-weight:650;letter-spacing:.05em;color:var(--muted-2);
+    text-transform:uppercase}
+  .lane-pool-items{display:flex;flex-direction:column;gap:6px;min-height:56px}
+  .lane-pool-tip{font-size:10px;color:var(--muted-2);line-height:1.5;margin-top:auto}
+  @media (max-width:1100px){.lane-layout{grid-template-columns:1fr}}
+
+  /* ---------- 22. 官方聊天记录 ---------- */
   .ds-layout{display:grid;grid-template-columns:minmax(300px,340px) minmax(0,1fr);gap:14px;align-items:start}
   .ds-side{display:flex;flex-direction:column;gap:14px;min-width:0}
   .ds-main{min-width:0}
-  .ds-list{display:flex;flex-direction:column;max-height:calc(100vh - 280px);min-height:340px;overflow:auto}
-  .ds-item{display:flex;align-items:center;gap:9px;padding:9px 4px;border-bottom:1px solid var(--border);cursor:pointer}
+  .ds-list{display:flex;flex-direction:column;max-height:calc(100vh - 300px);min-height:340px;overflow:auto;
+    border:1px solid var(--border);border-radius:var(--r-md)}
+  .ds-item{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--border);
+    cursor:pointer;transition:background .14s ease}
   .ds-item:last-child{border-bottom:none}
   .ds-item:hover{background:var(--card-2)}
-  .ds-item .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
-  .ds-item input[type=checkbox]{width:16px;height:16px;min-width:16px;margin:0;padding:0;flex:0 0 auto;align-self:center}
-  .ds-item .tm{width:104px;text-align:right;font-size:10.5px;color:var(--muted-2);white-space:nowrap}
-  .ds-badge{min-width:62px;text-align:center;font-size:10px;line-height:1.6;padding:0 6px;border-radius:999px;border:1px solid var(--border);color:var(--muted);white-space:nowrap}
-  .ds-badge.new{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,var(--border));background:color-mix(in srgb,var(--warn) 12%,transparent)}
-  .ds-badge.newer{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,var(--border));background:color-mix(in srgb,var(--ok) 12%,transparent)}
-  .ds-badge.same{opacity:.65}
-  .ds-sched{display:flex;flex-direction:column;gap:9px}
-  .ds-sched .line{display:flex;align-items:center;gap:8px;white-space:nowrap}
-  .ds-sched input[type=checkbox]{width:16px;height:16px;min-width:16px;padding:0;flex:0 0 auto}
+  .ds-item .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-base)}
+  .ds-item .tm{width:104px;text-align:right;font-size:var(--fs-xs);color:var(--muted-2);white-space:nowrap;
+    font-variant-numeric:tabular-nums}
+  .ds-badge{min-width:62px;text-align:center;font-size:10px;line-height:1.6;padding:1px 6px;border-radius:999px;
+    border:1px solid var(--border);color:var(--muted);white-space:nowrap;font-weight:650}
+  .ds-badge.new{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,var(--border));
+    background:var(--warn-soft)}
+  .ds-badge.newer{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,var(--border));
+    background:var(--ok-soft)}
+  .ds-badge.same{opacity:.6}
+  .ds-sched{display:flex;flex-direction:column;gap:10px}
+  .ds-sched .line{display:flex;align-items:center;gap:8px;white-space:nowrap;font-size:var(--fs-base)}
   .ds-sched input[type=number]{width:100px;flex:0 0 auto}
-  .ds-async{margin-top:14px;padding-top:12px;border-top:1px dashed var(--border);display:flex;flex-direction:column;gap:8px}
-  .ds-async-head{font-size:12px;font-weight:600;color:var(--text)}
-  .ds-async .line{display:flex;align-items:center;gap:8px;white-space:nowrap;font-size:12px}
-  .ds-async input[type=checkbox]{width:16px;height:16px;min-width:16px;padding:0;flex:0 0 auto}
+  .ds-async{margin-top:14px;padding-top:12px;border-top:1px dashed var(--border);display:flex;
+    flex-direction:column;gap:9px}
+  .ds-async-head{font-size:var(--fs-base);font-weight:650;color:var(--text)}
+  .ds-async .line{display:flex;align-items:center;gap:8px;white-space:nowrap;font-size:var(--fs-base)}
   .ds-async input[type=number]{width:100px;flex:0 0 auto}
+  .ds-add{margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:var(--r-md);
+    background:var(--card-2)}
+  .ds-add-row{display:flex;align-items:center;gap:10px}
+  .ds-add-row label{width:64px;flex:0 0 auto;margin:0}
+  .ds-add-row input{flex:1}
+  .ds-token-box{border:1px solid var(--border);border-radius:var(--r-md);padding:10px 12px;background:var(--card-2)}
+  .ds-token-box summary{cursor:pointer;font-size:var(--fs-base);color:var(--muted)}
+  .ds-token-box summary:hover{color:var(--text)}
+  .ds-token-box label{margin-top:10px}
+  .ds-token-box textarea{width:100%;font-family:var(--mono);font-size:var(--fs-sm);resize:vertical;min-height:64px}
   @media (max-width:900px){
     .ds-layout{grid-template-columns:1fr}
     .ds-list{max-height:480px}
   }
+
+  /* ---------- 23. 备份策略与列表 ---------- */
+  .bk-policy{margin-top:14px;padding:12px 14px;border:1px solid var(--border);border-radius:var(--r-md);
+    background:var(--card-2)}
+  .bk-policy .set-card{margin-top:0}
+  .bk-item{align-items:center;gap:8px;padding:10px 12px;border:1px solid var(--border);
+    border-radius:var(--r-sm);margin-bottom:6px}
+  .bk-stats .stat-card .v{font-size:var(--fs-xl);white-space:nowrap}
+
+  /* ---------- 24. 进度条 ---------- */
+  .import-bar{padding:10px 12px;border-bottom:1px solid var(--border);background:var(--card-2);flex:none;
+    border-radius:var(--r-sm)}
+  .import-track{height:5px;border-radius:3px;background:var(--brand-soft);overflow:hidden}
+  .import-fill{height:100%;width:0;border-radius:3px;background:var(--brand);
+    transition:width .28s var(--ease)}
+  .import-line{display:flex;justify-content:space-between;gap:8px;margin-top:6px;
+    font-size:var(--fs-xs);color:var(--muted)}
+  .import-line span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .import-line span:last-child{flex:none;font-variant-numeric:tabular-nums;color:var(--brand-text);font-weight:650}
+
+
+  /* ---------- 25. 会话管理（三栏） ---------- */
+  .chats{flex:1;display:flex;min-height:0;width:100%;background:var(--card)}
+  .chat-list{width:var(--chat-pane-width,320px);flex:none;border-right:1px solid var(--border);
+    display:flex;flex-direction:column;min-height:0;position:relative;background:var(--card)}
+  .chat-list-head{padding:10px 12px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px}
+  .chat-search{padding:10px 12px;border-bottom:1px solid var(--border)}
+  .chat-search input{height:34px;background:var(--card-2);border-color:transparent;border-radius:var(--r-sm);
+    font-size:var(--fs-base)}
+  .chat-search input:hover{border-color:transparent}
+  .chat-search input:focus{background:var(--card);border-color:var(--brand);box-shadow:var(--ring)}
+  .chat-items{flex:1;overflow-y:auto;padding:8px 10px 20px}
+  .chat-items.switching{animation:listIn .22s var(--ease)}
+  .chat-time-sep{display:flex;align-items:center;gap:8px;font-size:10px;color:var(--muted-2);
+    padding:12px 8px 6px;letter-spacing:.06em;font-weight:650;user-select:none;text-transform:uppercase}
+  .chat-time-sep:before,.chat-time-sep:after{content:'';height:1px;background:var(--border);flex:1}
+  .chat-time-sep:first-child{padding-top:4px}
+  .chat-item{display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:var(--r-sm);
+    cursor:pointer;border:1px solid transparent;margin-bottom:2px;position:relative;
+    transition:background .14s ease,border-color .14s ease}
+  .chat-item.fresh{animation:itemIn .26s var(--ease)}
+  .chat-item:hover{background:var(--card-2)}
+  .chat-item.on{background:var(--brand-soft)}
+  .chat-item .ci-main{flex:1;min-width:0}
+  .chat-item .ci-check{flex:none}
+  .chat-item .t{font-size:var(--fs-base);font-weight:550;overflow:hidden;text-overflow:ellipsis;
+    white-space:nowrap;display:flex;align-items:center;gap:6px}
+  .chat-item .t span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .chat-item .t .pin{width:12px;height:12px;flex:none;stroke:var(--brand-text);fill:none;stroke-width:2;
+    stroke-linecap:round;stroke-linejoin:round}
+  .chat-item .m{font-size:10.5px;color:var(--muted-2);display:flex;gap:6px;align-items:center;margin-top:3px;
+    font-variant-numeric:tabular-nums}
+  .chat-item .more{flex:none;border:0;background:transparent;color:var(--muted);cursor:pointer;
+    border-radius:var(--r-xs);width:26px;height:26px;line-height:1;font-size:15px;padding:0;opacity:0;
+    letter-spacing:1px}
+  .chat-item:hover .more,.chat-item.on .more{opacity:1}
+  .chat-item .more:hover{background:var(--card-3);color:var(--text)}
+  .multi-bar{display:flex;align-items:center;gap:6px;padding:8px 10px;flex:none;
+    border-bottom:1px solid var(--border);background:var(--card-2);
+    animation:slideDown .18s var(--ease)}
+  .multi-bar .mb-count{font-size:var(--fs-sm);color:var(--brand-text);font-weight:650;white-space:nowrap}
+  .pane-resizer{width:5px;flex:none;cursor:col-resize;background:transparent;margin-left:-2px;z-index:3;
+    transition:background .15s ease}
+  .pane-resizer:hover,.pane-resizer.dragging{background:var(--brand-line)}
+  .chat-detail{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0;background:var(--bg)}
+  .chat-detail-head{padding:11px 18px;border-bottom:1px solid var(--border);display:flex;align-items:center;
+    gap:10px;background:var(--card);flex:none}
+  .chat-detail-head .t{font-weight:650;font-size:var(--fs-md);overflow:hidden;text-overflow:ellipsis;
+    white-space:nowrap}
+  .chat-detail-head .back{display:none}
+  .detail-empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:10px;color:var(--muted);font-size:var(--fs-base);padding:24px;text-align:center}
+  .detail-empty svg{width:40px;height:40px;stroke:currentColor;fill:none;stroke-width:1.3;opacity:.4}
+  .detail-empty .t{font-size:var(--fs-md);color:var(--text);font-weight:650}
+  .detail-empty .d{font-size:var(--fs-base);max-width:320px;line-height:1.7;color:var(--muted)}
+
+  /* ---------- 26. 消息与 Markdown ---------- */
+  /* 阅读栏居中：宽屏两侧留白，窄屏自然贴边 */
+  .chat-msgs{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:24px;align-items:flex-start;
+    padding:28px max(24px,calc((100% - 880px) / 2)) 56px;scroll-padding-bottom:28px;
+    scrollbar-gutter:stable;overscroll-behavior:contain}
+  .msg{max-width:min(840px,100%);font-size:var(--fs-md);line-height:1.78;word-break:break-word;
+    min-width:0}
+  .msg .role{display:none}
+  .msg.user{align-self:flex-end;display:flex;flex-direction:column;align-items:flex-end;max-width:min(680px,100%)}
+  .msg.user .text{background:var(--brand);color:var(--on-brand);padding:11px 17px;
+    border-radius:20px 20px 6px 20px;max-width:100%;white-space:pre-wrap;
+    box-shadow:0 2px 8px -2px rgba(37,99,235,.35)}
+  .msg.user .text a{color:#fff;text-decoration:underline}
+  .msg.user .files{justify-content:flex-end}
+  .msg.assistant{align-self:flex-start;width:min(840px,100%);max-width:100%}
+  .msg.assistant .text{width:100%;max-width:100%;white-space:normal}
+  .msg .text>*:first-child{margin-top:0}
+  .msg .text>*:last-child{margin-bottom:0}
+
+  .md-p{margin:0 0 10px}
+  .md-p:last-child{margin-bottom:0}
+  .md-h{margin:16px 0 8px;font-weight:650;line-height:1.35;letter-spacing:-.01em}
+  .md-h1{font-size:var(--fs-xl)}.md-h2{font-size:17px}.md-h3{font-size:var(--fs-lg)}
+  .md-h4,.md-h5,.md-h6{font-size:var(--fs-md);color:var(--muted)}
+  .md-h:first-child{margin-top:0}
+  .md-hr{height:1px;background:var(--border);margin:14px 0;border:0}
+  .md-list{margin:6px 0 10px;padding-left:22px}
+  .md-list li{margin:4px 0}
+  .md-list li::marker{color:var(--muted-2)}
+  .md-quote{border-left:3px solid var(--brand-line);padding:4px 0 4px 13px;margin:10px 0;
+    color:var(--muted);background:linear-gradient(90deg,var(--brand-soft),transparent 60%);
+    border-radius:0 var(--r-xs) var(--r-xs) 0}
+  .md-inline-code{font:12px/1.5 var(--mono);padding:2px 5px;border-radius:5px;
+    background:var(--card-2);border:1px solid var(--border)}
+  /* 表格自身可横向滚动；边框画在单元格上，避免外框比内容宽出一截 */
+  .md-table{border-collapse:collapse;margin:12px 0;font-size:var(--fs-base);
+    display:block;overflow-x:auto;max-width:100%;width:max-content;min-width:100%}
+  .md-table th,.md-table td{border:1px solid var(--border);padding:7px 12px;text-align:left;vertical-align:top}
+  .md-table th{background:var(--card-2);font-weight:650;white-space:nowrap}
+  .md-table tbody tr:nth-child(even) td{background:color-mix(in srgb,var(--text) 2%,transparent)}
+  .md-link{color:var(--brand-text);text-decoration:none;
+    border-bottom:1px solid color-mix(in srgb,var(--brand-text) 35%,transparent)}
+  .md-link:hover{border-bottom-color:var(--brand-text)}
+  /* 正文引用标记 [reference:N] / [citation:N]：渲染成上标序号，有来源时是链接 */
+  .md-cite{font-size:.72em;line-height:0;vertical-align:super;font-weight:650;
+    color:var(--brand-text);text-decoration:none;padding:0 1px;
+    font-variant-numeric:tabular-nums}
+  .md-cite a{color:inherit;text-decoration:none;border-radius:3px;padding:0 1px;cursor:pointer}
+  .md-cite a:hover{background:var(--brand-soft);text-decoration:underline}
+  .md-cite.plain{color:var(--muted);font-weight:600}
+  .md-code{display:block;margin:12px 0;border:1px solid var(--border);border-radius:var(--r-md);
+    overflow:hidden;background:var(--card-2);white-space:normal}
+  .md-code-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;
+    padding:6px 10px 6px 12px;border-bottom:1px solid var(--border);font-size:var(--fs-xs);
+    color:var(--muted);background:color-mix(in srgb,var(--text) 3%,transparent)}
+  .md-code-bar button{border:0;background:transparent;color:var(--muted);cursor:pointer;
+    font-size:var(--fs-xs);padding:3px 8px;border-radius:var(--r-xs);height:auto;font-weight:500}
+  .md-code-bar button:hover{background:var(--card-3);color:var(--text)}
+  .md-code pre{margin:0;padding:12px 14px;overflow:auto;font:12px/1.65 var(--mono);white-space:pre;
+    color:var(--text)}
+  /* 代码高亮：浅色 / 深色各一套（由令牌覆盖） */
+  .md-code .tok-kw{color:var(--tok-kw)}
+  .md-code .tok-str{color:var(--tok-str)}
+  .md-code .tok-num{color:var(--tok-num)}
+  .md-code .tok-com{color:var(--tok-com);font-style:italic}
+  .md-code .tok-fn{color:var(--tok-fn)}
+
+  /* 思考过程 */
+  /* 折叠时收成一条胶囊，展开后占满阅读栏 */
+  .think{width:fit-content;max-width:100%;margin:0 0 12px;border:1px dashed var(--border-strong);
+    border-radius:var(--r-md);background:color-mix(in srgb,var(--text) 2.5%,transparent);overflow:hidden;
+    transition:width .18s var(--ease)}
+  .think[open]{width:100%}
+  .think summary{cursor:pointer;padding:8px 12px;font-size:var(--fs-sm);color:var(--muted);
+    list-style:none;display:flex;align-items:center;gap:6px;user-select:none;transition:color .15s ease}
+  .think summary:hover{color:var(--text)}
+  .think summary::-webkit-details-marker{display:none}
+  .think summary svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:2;
+    stroke-linecap:round;stroke-linejoin:round;transition:transform .18s var(--ease);flex:none}
+  .think[open] summary svg{transform:rotate(90deg)}
+  .think[open] summary{border-bottom:1px dashed var(--border)}
+  .think .think-body{padding:10px 14px 14px;font-size:var(--fs-base);line-height:1.75;
+    color:var(--muted);white-space:normal;max-height:360px;overflow:auto}
+  .think .think-body .md-p{margin:0 0 8px;color:var(--muted)}
+  .think .think-body .md-p:last-child{margin-bottom:0}
+  .think .think-body .md-h{color:var(--muted);margin:10px 0 6px}
+  .think .think-body .md-code{background:var(--card-2)}
+  .think .think-body .md-inline-code{background:var(--card-3);border-color:transparent}
+
+  /* 公式：块级居中，行内跟随文字；横向溢出时可滚动 */
+  .math-block{margin:14px 0;overflow-x:auto;overflow-y:hidden;text-align:center;padding:4px 0}
+  .math-block .katex{font-size:1.06em}
+  .math:not(.math-block) .katex{font-size:1em}
+  .katex-display{margin:0;overflow-x:auto;overflow-y:hidden;padding-bottom:2px}
+
+  /* 附件 */
+  .files{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:flex-start}
+  .thumb{max-width:190px;max-height:190px;border-radius:var(--r-md);border:1px solid var(--border);
+    object-fit:cover;cursor:zoom-in;background:var(--card-2);
+    transition:transform .16s ease,box-shadow .16s ease,border-color .16s ease}
+  .thumb:hover{transform:scale(1.015);box-shadow:var(--shadow);border-color:var(--border-strong)}
+  .thumb-wrap{position:relative;display:inline-flex;max-width:100%}
+  .thumb-wrap .tag{position:absolute;right:6px;bottom:6px;font-size:10px;padding:2px 6px;
+    border-radius:var(--r-xs);background:rgba(0,0,0,.5);color:#fff;pointer-events:none;max-width:150px;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .file{display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-sm);padding:5px 9px;
+    border-radius:var(--r-sm);background:var(--card-2);border:1px solid var(--border);
+    max-width:min(280px,100%);min-width:0;overflow:hidden;color:var(--text);text-decoration:none;cursor:pointer;
+    transition:border-color .15s ease,background .15s ease}
+  .file:hover{background:var(--brand-soft);border-color:var(--brand-line);text-decoration:none}
+  .file svg{width:13px;height:13px;flex:none;stroke:currentColor;fill:none;stroke-width:1.8;
+    stroke-linecap:round;stroke-linejoin:round}
+  .file .fn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 auto}
+  .file .fs{flex:0 0 auto;opacity:.65;font-size:10.5px;font-variant-numeric:tabular-nums}
+  .file .dl{margin-left:2px;opacity:.65;font-size:10.5px;flex:0 0 auto}
+  .msg.assistant .file{background:var(--brand-soft);border-color:transparent;color:var(--brand-text)}
+
+  /* 工具调用 */
+  .tools{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .tool{font-size:var(--fs-xs);padding:2px 8px;border-radius:999px;background:var(--brand-soft);
+    color:var(--brand-text);border:0;font-weight:600}
+  .tool-search{width:100%;border:1px solid var(--border);border-radius:var(--r-md);
+    background:var(--card);overflow:hidden}
+  .tool-search summary{cursor:pointer;padding:7px 11px;font-size:var(--fs-xs);color:var(--muted);
+    list-style:none;user-select:none;display:flex;align-items:center;gap:6px;font-weight:600}
+  .tool-search summary:hover{color:var(--text);background:var(--card-2)}
+  .tool-search summary::-webkit-details-marker{display:none}
+  .tool-search summary:before{content:'';width:0;height:0;border-left:5px solid currentColor;
+    border-top:4px solid transparent;border-bottom:4px solid transparent;
+    transition:transform .16s ease;display:inline-block}
+  .tool-search[open] summary:before{transform:rotate(90deg)}
+  .tool-search-list{padding:6px 10px 10px;display:flex;flex-direction:column;gap:6px;max-height:320px;
+    overflow:auto;border-top:1px solid var(--border)}
+  .sr{display:block;padding:9px 11px;border-radius:var(--r-sm);text-decoration:none;background:var(--card);
+    border:1px solid var(--border);transition:border-color .14s ease,background .14s ease}
+  .sr:hover{border-color:var(--brand-line);background:var(--card-2);text-decoration:none}
+  .sr-title{color:var(--text);font-size:var(--fs-base);font-weight:550;line-height:1.5;
+    overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+  .sr-host{color:var(--brand-text);font-size:10.5px;margin-top:3px;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap}
+  .sr-snip{color:var(--muted);font-size:var(--fs-sm);line-height:1.6;margin-top:4px;overflow:hidden;
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+
+  /* ---------- 27. 菜单 / 弹层 / 提示条 ---------- */
+  .chat-menu{position:fixed;z-index:60;min-width:164px;padding:5px;border-radius:var(--r-md);
+    background:var(--card);border:1px solid var(--border-strong);box-shadow:var(--shadow-pop);
+    transform-origin:top right;animation:menuIn .16s var(--ease)}
+  .chat-menu.closing{animation:menuOut .13s ease forwards;pointer-events:none}
+  .chat-menu button{display:flex;align-items:center;gap:9px;width:100%;text-align:left;height:34px;
+    border:0;background:transparent;color:var(--text);font-size:var(--fs-base);padding:0 10px;
+    border-radius:var(--r-xs);cursor:pointer;font-weight:500;justify-content:flex-start}
+  .chat-menu button:hover{background:var(--card-2)}
+  .chat-menu button.danger{color:var(--danger)}
+  .chat-menu button.danger:hover{background:var(--danger-soft)}
+  .chat-menu button svg{width:15px;height:15px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;
+    stroke-linecap:round;stroke-linejoin:round}
+  .chat-menu hr{border:0;border-top:1px solid var(--border);margin:4px 6px}
+  dialog{border:1px solid var(--border);border-radius:var(--r-lg);background:var(--card);color:var(--text);
+    box-shadow:var(--shadow-pop);padding:0;max-width:min(520px,92vw)}
+  dialog::backdrop{background:rgba(15,23,42,.4);backdrop-filter:blur(2px)}
+  .toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%) translateY(10px);z-index:90;
+    background:var(--text);color:var(--bg);border:0;border-radius:999px;padding:9px 18px;
+    box-shadow:var(--shadow-pop);font-size:var(--fs-base);font-weight:500;opacity:0;
+    transition:opacity .18s ease,transform .22s var(--ease);pointer-events:none;max-width:90vw;
+    text-align:center}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+  /* ---------- 28. 登录页 ---------- */
+  .login{min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;
+    background:radial-gradient(900px 500px at 50% -10%,var(--brand-soft),transparent 70%),var(--bg)}
+  .login .card{width:100%;max-width:380px;padding:30px 28px 26px;box-shadow:var(--shadow);margin:0}
+  .login .lg-head{display:flex;flex-direction:column;align-items:center;gap:12px;margin-bottom:22px}
+  .login .lg-head .mark{width:44px;height:44px;border-radius:13px;color:#fff;
+    background:linear-gradient(140deg,#4d7cfe,#2563eb 60%,#1d4ed8);
+    display:flex;align-items:center;justify-content:center;
+    box-shadow:0 6px 18px -4px rgba(37,99,235,.45),inset 0 1px 0 rgba(255,255,255,.28)}
+  .login .lg-head .mark svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:2;
+    stroke-linecap:round;stroke-linejoin:round}
+  .login h1{font-size:var(--fs-xl);font-weight:680;letter-spacing:-.02em;text-align:center}
+  .login .meta{text-align:center;font-size:var(--fs-base)}
+  .login label{margin-top:14px}
+  .login .pw-wrap{position:relative;display:flex;align-items:center}
+  .login .pw-wrap input{padding-right:40px}
+  .login .pw-toggle{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:28px;height:28px;
+    padding:0;border:0;background:transparent;color:var(--muted-2);border-radius:var(--r-xs)}
+  .login .pw-toggle:hover{background:var(--card-2);color:var(--text)}
+  .login .pw-toggle svg{width:15px;height:15px}
+  .login .row{margin-top:20px}
+  .login .lg-foot{margin-top:16px;text-align:center;font-size:var(--fs-xs);color:var(--muted-2)}
+
+  /* ---------- 29. 响应式 ---------- */
+  @media (min-width:1180px){
+    .stat-row{grid-template-columns:repeat(4,minmax(0,1fr))}
+    .chat-list{width:var(--chat-pane-width,336px)}
+    .chat-item.on{box-shadow:inset 2px 0 0 var(--brand)}
+  }
+  @media (max-width:1180px){
+    .side{width:var(--side-w-collapsed)}
+    .side .label,.side .nav-group{display:none}
+    .side .nav button{justify-content:center;padding:0}
+    .side .collapser{padding:0;justify-content:center}
+    .side .collapser .t{display:none}
+    .side .collapser svg{transform:rotate(180deg)}
+    .page{padding:22px 22px 48px}
+  }
+  @media (max-width:900px){
+    .topbar{padding:0 14px;gap:10px}
+    .page{padding:18px 14px 40px}
+    .page-head{padding-bottom:12px;margin-bottom:16px}
+    .page-head h1{font-size:var(--fs-xl)}
+    .split{grid-template-columns:1fr}
+    .chat-list{width:260px}
+    .card{padding:16px 16px}
+    .set-row{flex-wrap:wrap;gap:10px}
+    .board-rails,.board-lanes{min-width:0}
+  }
+  @media (max-width:720px){
+    /* 窄屏会话：列表与详情二选一 */
+    .chats{position:relative}
+    .chat-list{width:100%;border-right:0}
+    .chats.detail-open .chat-list{display:none}
+    .chats:not(.detail-open) .chat-detail{display:none}
+    .chat-detail-head .back{display:inline-flex}
+    .pane-resizer{display:none}
+    .chat-msgs{padding:20px 16px 40px;gap:20px}
+    .msg.user{max-width:90%}
+    .who #whoText{display:none}
+    .logo .brand i{display:none}
+    .stat-card{padding:14px 15px}
+    .stat-card .v{font-size:var(--fs-2xl)}
+    .cz-actions{margin-left:0;width:100%}
+    .cz-actions button{flex:1}
+  }
+  @media (max-width:480px){
+    .topbar{padding:0 10px;gap:8px}
+    .chip{height:22px;padding:0 7px}
+    #logout{padding:0 8px}
+    .grid{grid-template-columns:1fr}
+    .maint-grid{grid-template-columns:1fr}
+  }
+
+  /* ---------- 30. 动效与滚动条 ---------- */
+  @keyframes pageIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+  @keyframes tabIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+  @keyframes itemIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+  @keyframes listIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+  @keyframes slideDown{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+  @keyframes menuIn{from{opacity:0;transform:scale(.94) translateY(-4px)}to{opacity:1;transform:none}}
+  @keyframes menuOut{from{opacity:1;transform:none}to{opacity:0;transform:scale(.96) translateY(-3px)}}
+  @keyframes bxFade{from{opacity:0}to{opacity:1}}
+  @keyframes bxPop{from{transform:scale(.95);opacity:0}to{transform:scale(1);opacity:1}}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+  @media (prefers-reduced-motion:reduce){
+    *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;
+      transition-duration:.001ms!important}
+  }
+  ::-webkit-scrollbar{width:10px;height:10px}
+  ::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--text) 14%,transparent);border-radius:8px;
+    border:2px solid transparent;background-clip:content-box}
+  ::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--text) 28%,transparent);
+    background-clip:content-box}
+  ::-webkit-scrollbar-track{background:transparent}
+  ::selection{background:var(--brand-soft);color:var(--text)}
+
 </style>
 </head>
 <body>
 
 <div id="loginView" class="login hidden">
   <div class="card">
-    <h1>登录中继</h1>
-    <div class="meta" id="loginHint">使用管理员或普通账号登录</div>
+    <div class="lg-head">
+      <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 15c2.5-6 11.5-6 14 0"/><circle cx="12" cy="8" r="2.2"/></svg></span>
+      <div>
+        <h1>登录中继</h1>
+        <div class="meta" id="loginHint">使用管理员或普通账号登录</div>
+      </div>
+    </div>
     <label for="lu">用户名</label>
-    <input id="lu" autocomplete="username" />
+    <input id="lu" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="输入账号名" />
     <label for="lp">密码</label>
-    <input id="lp" type="password" autocomplete="current-password" />
-    <div class="row" style="margin-top:14px"><button id="loginBtn" class="grow">登录</button></div>
+    <div class="pw-wrap">
+      <input id="lp" type="password" autocomplete="current-password" placeholder="输入密码" />
+      <button type="button" class="pw-toggle" id="pwToggle" title="显示 / 隐藏密码" aria-label="显示或隐藏密码">
+        <svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
+    </div>
+    <div class="row"><button id="loginBtn" class="grow block">登录</button></div>
+    <div class="lg-foot">回车即可登录 · 登录状态保存在本机 Cookie</div>
   </div>
 </div>
 
 <div id="app" class="shell hidden">
   <header class="topbar">
-    <div class="logo"><span class="brand"><b id="brandName">中继控制台</b></span></div>
+    <div class="logo">
+      <span class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 15c2.5-6 11.5-6 14 0"/><circle cx="12" cy="8" r="2.2"/></svg></span>
+      <span class="brand"><b id="brandName">中继控制台</b><i id="brandVer"></i></span>
+    </div>
     <div class="spacer"></div>
-    <span class="chip" id="syncChip">同步正常</span>
-    <div class="who"><span class="avatar" id="userAvatar">A</span><span id="whoText"></span></div>
-    <button class="ghost small" id="logout">退出</button>
+    <div class="topbar-right">
+      <span class="chip" id="syncChip">同步正常</span>
+      <button type="button" class="ghost icon small" id="themeBtn" title="切换深色 / 浅色" aria-label="切换深色或浅色主题">
+        <svg viewBox="0 0 24 24" id="themeIcon"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      </button>
+      <div class="who"><span class="avatar" id="userAvatar">A</span><span id="whoText"></span></div>
+      <button class="ghost small" id="logout">退出</button>
+    </div>
   </header>
 
   <div class="body">
     <aside class="side" id="side">
       <nav class="nav" id="nav">
+        <div class="nav-group">概览</div>
         <button data-tab="dashboard" class="on" title="仪表盘">
           <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
           <span class="label">仪表盘</span>
@@ -892,6 +1141,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           <svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3v-6.5A8 8 0 0 1 11 4h2a8 8 0 0 1 8 8z"/></svg>
           <span class="label">会话管理</span>
         </button>
+        <div class="nav-group">数据</div>
         <button data-tab="devices" title="设备管理">
           <svg viewBox="0 0 24 24"><rect x="3" y="4" width="13" height="10" rx="2"/><path d="M7 20h6"/><rect x="17" y="9" width="4" height="11" rx="1.5"/></svg>
           <span class="label">设备管理</span>
@@ -900,6 +1150,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           <svg viewBox="0 0 24 24"><path d="M4 9a8 8 0 0 1 13-3l3 3"/><path d="M20 4v5h-5"/><path d="M20 15a8 8 0 0 1-13 3l-3-3"/><path d="M4 20v-5h5"/></svg>
           <span class="label">数据同步</span>
         </button>
+        <div class="nav-group">接口与配置</div>
         <button data-tab="upstream" title="上游接口">
           <svg viewBox="0 0 24 24"><path d="M12 3v7"/><path d="M5 14a7 7 0 0 0 14 0"/><circle cx="12" cy="12" r="1.6"/><path d="M5 14v3M19 14v3"/></svg>
           <span class="label">上游接口</span>
@@ -992,7 +1243,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           </div>
           <div class="pane-resizer" id="paneResizer" title="拖动调整侧边栏宽度"></div>
           <div class="chat-detail" id="chatDetail">
-            <div class="detail-empty"><svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H8l-4 3v-4.5A8 8 0 1 1 21 12z"/><path d="M8.5 11h7M8.5 14.5h4.5"/></svg><div class="t">还没有选中会话</div><div class="d">从左侧列表点一条，这里会显示完整对话、代码块与附件。</div></div>
+            <div class="detail-empty"><svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H8l-4 3v-4.5A8 8 0 1 1 21 12z"/><path d="M8.5 11h7M8.5 14.5h4.5"/></svg><div class="t">还没有选中会话</div><div class="d">从左侧列表点一条，这里会显示完整对话、代码块与附件</div></div>
           </div>
         </div>
       </section>
@@ -1025,7 +1276,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
               <div class="row" style="margin-top:12px"><button id="tokenNew">生成令牌</button></div>
             </div>
             <div class="list" id="tokenList" style="margin-top:12px"></div>
-            <div class="row" style="margin-top:10px"><button class="ghost hidden" id="tokenPurge">清理已吊销</button></div>
+            <div class="row" style="margin-top:10px"><button class="ghost hidden" id="tokenPurge">清理已过期</button></div>
             <div id="tokenOut" class="hidden" style="margin-top:10px">
               <div class="meta" style="margin-bottom:5px">只显示一次，请立刻复制到设备：</div>
               <div class="code" id="tokenText"></div>
@@ -1069,16 +1320,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
             </div>
 
             <div class="card">
-              <div class="card-head"><h2>同步操作</h2></div>
-              <div class="row">
-                <button class="ghost" id="syncRefresh">刷新状态</button>
-                <button class="ghost" id="syncFull">触发全量同步</button>
-              </div>
-              <div class="hint" id="syncHint">全量同步会让所有设备在下一次拉取时重新校验全部会话。</div>
-            </div>
-
-            <div class="card">
-              <div class="card-head"><h2>聊天记录导入</h2><div class="spacer"></div>
+              <div class="card-head"><h2>聊天记录导入与导出</h2><div class="spacer"></div>
                 <span class="meta">导入会替换现有全部会话</span></div>
               <div class="row" style="margin-top:10px">
                 <button id="importBtn">选择归档导入</button>
@@ -1103,15 +1345,41 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           <div class="tab-panel hidden" data-spanel="backup">
             <div class="card" id="backupCard">
               <div class="card-head"><h2>备份</h2><div class="spacer"></div>
-                <button id="backupCreate">立即备份</button></div>
-              <div class="stat-row" style="margin-top:4px">
-                <div class="stat-card"><div class="k">快照数量</div><div class="v" id="bkCount">-</div><div class="d">数据库快照</div></div>
-                <div class="stat-card"><div class="k">数据库体积</div><div class="v" id="bkSize">-</div><div class="d">全部快照合计</div></div>
-                <div class="stat-card"><div class="k">附件镜像</div><div class="v" id="bkBlobs">-</div><div class="d">增量一份，共享</div></div>
-                <div class="stat-card"><div class="k">最近备份</div><div class="v" id="bkLatest">-</div><div class="d" id="bkPolicy">-</div></div>
+                <span class="meta" id="bkSummary">读取中…</span>
+                <button id="backupCreate">立即手动备份</button></div>
+              <div class="stat-row bk-stats" style="margin-top:4px">
+                <div class="stat-card"><div class="k">手动备份</div><div class="v" id="bkManual">0</div><div class="d">不会被自动清理</div></div>
+                <div class="stat-card"><div class="k">自动备份</div><div class="v" id="bkAuto">0</div><div class="d" id="bkAutoDesc">-</div></div>
+                <div class="stat-card"><div class="k">数据库体积</div><div class="v" id="bkSize">-</div><div class="d">全部快照</div></div>
+                <div class="stat-card"><div class="k">附件镜像</div><div class="v" id="bkBlobs">-</div><div class="d" id="bkBlobsDesc">个文件</div></div>
               </div>
+
+              <div class="bk-policy">
+                <div class="set-title">自动备份</div>
+                <div class="set-row">
+                  <div class="set-text"><b>定时备份</b><span>按固定间隔自动创建快照</span></div>
+                  <label class="switch"><input type="checkbox" id="bkAutoEnabled" /><i></i></label>
+                </div>
+                <div class="set-row">
+                  <div class="set-text"><b>间隔</b><span>1–720 小时</span></div>
+                  <div class="set-input"><input id="bkInterval" type="number" min="1" max="720" step="1" /><em>小时</em></div>
+                </div>
+                <div class="set-row">
+                  <div class="set-text"><b>自动备份保留</b><span>只清理自动备份；手动备份不限数量</span></div>
+                  <div class="set-input"><input id="bkKeep" type="number" min="1" max="365" step="1" /><em>份</em></div>
+                </div>
+                <div class="set-foot">
+                  <button id="bkPolicySave">保存</button>
+                  <span class="meta" id="bkPolicyHint"></span>
+                </div>
+              </div>
+
+              <div class="tabs-sub" id="bkTabs">
+                <button data-bktab="manual" class="on">手动备份</button>
+                <button data-bktab="auto">自动备份</button>
+              </div>
+              <div class="list" id="backupList" style="margin-top:10px"></div>
               <div class="hint" id="backupHint"></div>
-              <div class="list" id="backupList" style="margin-top:12px"></div>
             </div>
           </div>
 
@@ -1119,57 +1387,53 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           <div class="tab-panel hidden" data-spanel="maint">
             <div class="card cz-card" id="czCard">
               <div class="card-head"><h2>附件压缩</h2><div class="spacer"></div><span class="meta" id="czMeta">读取中…</span></div>
-              <div class="cz-grid">
-                <div class="cz-col">
-                  <div class="cz-presets" id="czPresets">
-                    <div class="empty">读取预设…</div>
-                  </div>
-                  <div class="cz-custom hidden" id="czCustom">
-                    <label class="cz-field"><span>最长边</span>
-                      <input type="range" id="czDim" min="320" max="4096" step="16" value="1600" />
-                      <b id="czDimVal">1600</b>
-                    </label>
-                    <label class="cz-field"><span>质量</span>
-                      <input type="range" id="czQuality" min="30" max="95" step="1" value="75" />
-                      <b id="czQualityVal">75</b>
-                    </label>
-                    <label class="cz-field"><span>输出格式</span>
-                      <select id="czFormat" class="grow">
-                        <option value="webp">WebP（推荐，支持透明）</option>
-                        <option value="jpeg">JPEG（不支持透明）</option>
-                      </select>
-                    </label>
-                    <label class="cz-field"><span>最小处理体积</span>
-                      <input type="number" id="czMinKb" min="0" max="51200" step="16" value="64" />
-                      <em>KB</em>
-                    </label>
-                  </div>
-                  <div class="cz-speed">
-                    <span class="lb">处理速度</span>
-                    <div class="cz-seg" id="czSpeedSeg"></div>
-                  </div>
-                  <div class="cz-actions">
-                    <button class="ghost" id="czPlan">预览方案</button>
-                    <button id="czStart">开始压缩</button>
-                    <button class="ghost danger hidden" id="czCancel">取消任务</button>
-                  </div>
-                  <div class="hint" id="czHint">压缩前会把受影响的附件备份到 data/backups/attachments-*（硬链接，不占额外空间）。只处理图片，文档与压缩包跳过。</div>
-                </div>
-                <div class="cz-col cz-right">
-                  <div class="cz-stats" id="czStats">
-                    <div class="cz-stat"><i>附件总量</i><b id="czTotal">-</b></div>
-                    <div class="cz-stat"><i>可压缩</i><b id="czCand">-</b></div>
-                    <div class="cz-stat"><i>预计释放</i><b id="czSaved">-</b></div>
-                  </div>
-                  <div class="cz-progress hidden" id="czProgressWrap">
-                    <div class="import-bar">
-                      <div class="import-track"><div class="import-fill" id="czFill"></div></div>
-                      <div class="import-line"><span id="czProgressText">准备中…</span><span id="czProgressPct">0%</span></div>
-                    </div>
-                  </div>
-                  <div class="cz-console" id="czLog"><div class="empty">选择预设后点「预览方案」查看可压缩的附件与预计收益</div></div>
+              <div class="cz-stats" id="czStats">
+                <div class="cz-stat"><i>附件总量</i><b id="czTotal">-</b></div>
+                <div class="cz-stat"><i>可压缩</i><b id="czCand">-</b></div>
+                <div class="cz-stat"><i>预计释放</i><b id="czSaved">-</b></div>
+              </div>
+              <div class="cz-options">
+                <div class="cz-options-head"><b>压缩方案</b><span class="meta" id="czPlanMeta"></span></div>
+                <div class="cz-presets" id="czPresets"><div class="empty">读取预设…</div></div>
+                <div class="cz-custom hidden" id="czCustom">
+                  <label class="cz-field"><span>最长边</span>
+                    <input type="range" id="czDim" min="320" max="4096" step="16" value="1600" />
+                    <b id="czDimVal">1600</b>
+                  </label>
+                  <label class="cz-field"><span>质量</span>
+                    <input type="range" id="czQuality" min="30" max="95" step="1" value="75" />
+                    <b id="czQualityVal">75</b>
+                  </label>
+                  <label class="cz-field"><span>输出格式</span>
+                    <select id="czFormat" class="grow">
+                      <option value="webp">WebP（支持透明）</option>
+                      <option value="jpeg">JPEG（不支持透明）</option>
+                    </select>
+                  </label>
+                  <label class="cz-field"><span>最小处理体积</span>
+                    <input type="number" id="czMinKb" min="0" max="51200" step="16" value="64" />
+                    <em>KB</em>
+                  </label>
                 </div>
               </div>
+              <div class="cz-runbar">
+                <div class="cz-speed">
+                  <span class="lb">处理速度</span>
+                  <div class="cz-seg" id="czSpeedSeg"></div>
+                </div>
+                <div class="cz-actions">
+                  <button id="czStart">开始压缩</button>
+                  <button class="ghost danger hidden" id="czCancel">取消任务</button>
+                </div>
+                <div class="cz-progress hidden" id="czProgressWrap">
+                  <div class="import-bar">
+                    <div class="import-track"><div class="import-fill" id="czFill"></div></div>
+                    <div class="import-line"><span id="czProgressText">准备中…</span><span id="czProgressPct">0%</span></div>
+                  </div>
+                </div>
+                <div class="cz-result" id="czResult">选择方案后直接开始压缩；这里会显示可压缩数量与预计收益</div>
+              </div>
+              <div class="hint" id="czHint">压缩前会把原图硬链接备份到 data/backups/attachments-*，可随时恢复且不额外占用空间</div>
             </div>
 
             <div class="card" id="maintCard">
@@ -1209,7 +1473,6 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                   <div class="row" style="margin-top:10px">
                     <button class="ghost small" id="dsManage">去上游接口管理账号</button>
                   </div>
-                  <div class="hint">账号统一在「上游接口 → 登录 DS 账号」里添加 / 删除；这里只选择用哪个账号同步。</div>
                 </div>
 
                 <div class="card">
@@ -1226,7 +1489,16 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                       </select>
                     </label>
                     <div class="row"><button class="ghost" id="dsAutoSave">保存定时设置</button></div>
-                    <div class="hint" id="dsAutoHint">间隔最小 30 秒；同一时间只跑一个拉取任务。</div>
+                    <div class="hint" id="dsAutoHint">间隔最小 30 秒；同一时间只跑一个拉取任务</div>
+                  </div>
+                  <div class="ds-async">
+                    <div class="ds-async-head">异步拉取</div>
+                    <label class="line"><input type="checkbox" id="dsAsyncEnabled" /> 开启</label>
+                    <label class="line">间隔
+                      <input type="number" id="dsAsyncSec" min="1" max="3600" step="1" value="1" /> 秒
+                    </label>
+                    <div class="row"><button class="ghost small" id="dsAsyncSave">保存</button></div>
+                    <div class="hint" id="dsAsyncHint">开启后，第一次拉取每条之间等待设定秒数；默认 1 秒，出现 429 再调大</div>
                   </div>
                 </div>
 
@@ -1238,6 +1510,9 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                       <option value="new">只导入本地没有的</option>
                     </select>
                   </label>
+                  <label class="line" style="display:flex;align-items:center;gap:8px;margin:0 0 8px">
+                    <input type="checkbox" id="dsWithFiles" checked /> 同时下载附件（关闭可明显加快）
+                  </label>
                   <div class="row" style="flex-wrap:wrap;gap:8px">
                     <button id="dsPullSyncable">拉取可同步</button>
                     <button class="ghost" id="dsPullSelected">拉取选中</button>
@@ -1248,18 +1523,10 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                       <div class="import-track"><div class="import-fill" id="dsFill"></div></div>
                       <div class="import-line"><span id="dsProgressText">准备中…</span><span id="dsProgressPct">0%</span></div>
                     </div>
+                    <div class="hint" id="dsStep" style="margin:6px 0 0"></div>
                     <div class="row" style="margin-top:6px"><button class="ghost small" id="dsCancel">取消任务</button></div>
                   </div>
 
-                  <div class="ds-async">
-                    <div class="ds-async-head">异步拉取（全局）</div>
-                    <label class="line"><input type="checkbox" id="dsAsyncEnabled" /> 开启</label>
-                    <label class="line">间隔
-                      <input type="number" id="dsAsyncSec" min="1" max="3600" step="10" value="120" /> 秒
-                    </label>
-                    <div class="row"><button class="ghost small" id="dsAsyncSave">保存异步设置</button></div>
-                    <div class="hint" id="dsAsyncHint">开启后，账号的<b>第一次拉取</b>会按设定秒数逐条排队；已有任务时新任务进入队列，不再直接报忙。之后增量同步不受影响。</div>
-                  </div>
                   <div class="hint" id="dsHint"></div>
                 </div>
               </div>
@@ -1280,7 +1547,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                 <div class="ds-list" id="dsSessions">
                   <div class="empty">还没有读取远端列表</div>
                 </div>
-                <div class="hint" id="dsListHint">左侧会先拉取完整列表，按标题和更新时间标记可同步的对话。</div>
+                <div class="hint" id="dsListHint">左侧会先拉取完整列表，按标题和更新时间标记可同步的对话</div>
               </div>
             </div>
           </div>
@@ -1291,6 +1558,24 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       <section data-view="settings" class="hidden">
         <div class="page">
           <div class="page-head"><div><h1>设置</h1><div class="sub">中继配置</div></div></div>
+
+          <div class="card" id="identityCard">
+            <div class="card-head"><h2>显示身份</h2><div class="spacer"></div><span class="meta" id="idMeta">-</span></div>
+            <div class="hint" style="margin-bottom:10px">客户端请求名称与头像时返回这里选中的身份</div>
+            <label for="idSource">来源</label>
+            <select id="idSource" class="grow"></select>
+            <div id="idLocal" class="id-local">
+              <div class="split">
+                <div><label for="idName">名称</label><input id="idName" placeholder="留空则使用中继名称" maxlength="40" /></div>
+                <div><label for="idAvatar">头像地址</label><input id="idAvatar" placeholder="https://…（可空）" /></div>
+              </div>
+            </div>
+            <div class="row" style="margin-top:10px">
+              <button id="idSave">保存</button>
+              <span class="meta" id="idPreview"></span>
+            </div>
+            <div class="hint" id="idHint"></div>
+          </div>
 
           <div class="card">
             <div class="card-head"><h2>更多设置</h2><div class="spacer"></div><span class="meta">改动即时生效，无需重启</span></div>
@@ -1313,17 +1598,26 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
               <div><div class="stat-label">最新版本</div><div id="updateLatest">-</div></div>
               <div><div class="stat-label">发布时间</div><div id="updateDate">-</div></div>
             </div>
-            <div class="hint" id="updateHint" style="white-space:pre-wrap">打开设置页会自动检查一次，6 小时内复用结果。</div>
+            <div class="hint" id="updateHint" style="white-space:pre-wrap">打开设置页会自动检查一次，6 小时内复用结果</div>
             <div class="row" style="margin-top:10px;align-items:center">
               <button id="updateCheck">检查更新</button>
+              <button id="updateApply" class="ghost hidden">下载并自动更新</button>
               <a id="updateLink" class="hidden" target="_blank" rel="noopener noreferrer" style="font-size:12.5px">查看发布页 →</a>
+            </div>
+            <div class="upd-progress hidden" id="updProgress">
+              <div class="import-bar">
+                <div class="import-track"><div class="import-fill" id="updFill"></div></div>
+                <div class="import-line"><span id="updText">准备中…</span><span id="updPct">0%</span></div>
+              </div>
+              <div class="hint" id="updNote">更新过程中服务会重启，页面会自动刷新</div>
             </div>
           </div>
 
           <div class="card">
             <div class="card-head"><h2>中继配置</h2></div>
-            <label for="relayName">显示名称</label>
+            <label for="relayName">中继名称</label>
             <div class="row"><input id="relayName" class="grow" /><button id="saveName">保存</button></div>
+            <div class="hint" style="margin-top:6px">显示身份选择「本地」且名称为空时，客户端看到的就是这个名称</div>
             <div class="grid" style="margin-top:12px">
               <div><div class="stat-label">版本</div><div id="opVersion">-</div></div>
               <div><div class="stat-label">协议</div><div id="opSecure">-</div>
@@ -1345,26 +1639,80 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
             <button data-utab="configured" class="on">已配置的上游</button>
             <button data-utab="dsh">登录 DSH 账号</button>
             <button data-utab="dsweb">登录 DS 账号</button>
-            <button data-utab="api">API 接入</button>
+            <button data-utab="api">官方 API</button>
+            <button data-utab="thirdparty">第三方 API</button>
           </div>
 
-          <!-- 已配置的上游：统一列表，按优先级从上到下调用 -->
+          <!-- 已配置的上游：连通性 + 服务调度 -->
           <div class="tab-panel" data-upanel="configured">
-            <div class="card">
-              <div class="card-head"><h2>调用顺序</h2><div class="spacer"></div>
-                <span class="meta">从上到下依次尝试</span></div>
-              <div class="hint" style="margin-bottom:10px">
-                越靠上优先级越高。余额低于阈值的账号会被跳过；正在使用的连接不会中途切换。
+          <div class="card probe-card">
+            <div class="card-head"><h2>连通性检测</h2><div class="spacer"></div>
+              <span class="meta" id="probeMeta">读取中…</span>
+              <button class="ghost small" id="probeAll">全部检测</button></div>
+            <div class="probe-list" id="probeList"><div class="empty">正在读取来源…</div></div>
+          </div>
+
+          <!-- 已配置的上游：积木编排 -->
+          <div class="card board-card">
+            <div class="card-head">
+              <div><h2>服务调度</h2></div>
+              <div class="spacer"></div>
+              <div class="board-tools">
+                <span class="meta" id="boardMeta">读取中…</span>
+                <button class="ghost small" id="boardReload">刷新</button>
               </div>
-              <div class="up-list" id="upAllList"></div>
             </div>
+            <div class="board-body">
+              <div class="board-main">
+                <div class="board-root"><b>上游服务器</b><span>从上到下依次尝试</span></div>
+                <div class="board-rails" id="boardRails"></div>
+                <div class="board-lanes" id="boardLanes"></div>
+              </div>
+              <aside class="board-pool">
+                <div class="pool-head"><b>可用来源</b><span class="meta" style="font-size:9.5px;font-weight:400">拖拽调整</span></div>
+                <div class="pool-items" id="boardPool"></div>
+                <div class="pool-tip">拖到左侧通道加入<br />拖回这里从编排中移除</div>
+              </aside>
+            </div>
+          </div>
+
+          <!-- 服务调度（反代）：DS 账号与语音服务各一列 -->
+          <div class="card lane-card">
+            <div class="card-head"><h2>服务调度（反代）</h2><div class="spacer"></div>
+              <span class="meta" id="dsMeta">未配置</span>
+              <button class="lane-clear" id="dsClear">清空</button></div>
+            <div class="lane-layout">
+              <div class="lane-columns">
+                <div class="lane-box">
+                  <div class="lane-box-head"><span>DS 账号</span><em>按顺序尝试</em></div>
+                  <div class="lane-track" id="dsTrack"></div>
+                </div>
+                <div class="lane-box">
+                  <div class="lane-box-head"><span>语音服务</span><em>按顺序尝试</em></div>
+                  <div class="lane-track" id="dsVoiceTrack"></div>
+                </div>
+              </div>
+              <aside class="lane-pool">
+                <div class="lane-group">
+                  <div class="lane-group-head">DS 账号</div>
+                  <div class="lane-pool-items" id="dsPool"></div>
+                </div>
+                <div class="lane-group">
+                  <div class="lane-group-head">语音服务</div>
+                  <div class="lane-pool-items" id="dsVoicePool"></div>
+                </div>
+                <div class="lane-pool-tip">拖到左侧加入；拖回这里移除</div>
+              </aside>
+            </div>
+          </div>
+
           </div>
 
           <!-- 登录 DSH 账号 -->
           <div class="tab-panel hidden" data-upanel="dsh">
             <div class="card">
               <div class="card-head"><h2>DSH 账号</h2><div class="spacer"></div><button id="dshAdd">浏览器授权</button></div>
-              <div class="hint" style="margin-bottom:10px">授权成功后自动加入「已配置的上游」，可添加多个账号。</div>
+              <div class="hint" style="margin-bottom:10px">可添加多个账号</div>
               <div class="list" id="dshList"></div>
               <div class="split" style="margin-top:12px">
                 <div><label for="dshName">备注名</label><input id="dshName" placeholder="可选，便于区分" /></div>
@@ -1372,14 +1720,32 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
               </div>
               <div class="row" style="margin-top:8px"><button class="ghost" id="dshImport">导入令牌</button></div>
               <div class="hint" id="dshHint"></div>
+              <div class="set-card">
+                <div class="set-title">余额刷新</div>
+                <div class="set-row">
+                  <div class="set-text"><b>定时刷新</b><span>按固定间隔刷新全部 DSH 账号</span></div>
+                  <label class="switch"><input type="checkbox" id="dshBalEnabled" /><i></i></label>
+                </div>
+                <div class="set-row">
+                  <div class="set-text"><b>刷新间隔</b><span>最小 1 秒；默认 5 秒</span></div>
+                  <div class="set-input"><input id="dshBalSec" type="number" min="1" max="86400" step="1" /><em>秒</em></div>
+                </div>
+                <div class="set-row">
+                  <div class="set-text"><b>调用后刷新</b><span>每次用完某个账号刷新一次</span></div>
+                  <label class="switch"><input type="checkbox" id="dshBalAfter" /><i></i></label>
+                </div>
+                <div class="set-foot">
+                  <button id="dshBalSave">保存</button>
+                  <span class="meta" id="dshBalHint"></span>
+                </div>
+              </div>
             </div>
           </div>
 
-          <!-- API 接入 -->
+          <!-- 官方 API -->
           <div class="tab-panel hidden" data-upanel="api">
             <div class="card">
-              <div class="card-head"><h2>API 接入</h2><div class="spacer"></div><span class="meta" id="envText"></span></div>
-              <div class="hint" style="margin-bottom:10px">添加后自动加入「已配置的上游」。</div>
+              <div class="card-head"><h2>官方 API</h2><div class="spacer"></div><span class="meta" id="envText"></span></div>
               <div class="split">
                 <div><label for="upName">名称</label><input id="upName" placeholder="例如：官方 / 自建网关" /></div>
                 <div><label for="upBase">Base URL</label><input id="upBase" placeholder="https://api.deepseek.com" /></div>
@@ -1387,6 +1753,61 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
               <label for="upKey">API Key</label>
               <input id="upKey" type="password" placeholder="sk-…" />
               <div class="row" style="margin-top:10px"><button id="upAdd">添加上游</button></div>
+              <div class="hint" id="upHint"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h2>余额刷新</h2><div class="spacer"></div>
+                <button class="ghost small" id="upBalRefreshNow">立即刷新全部</button>
+              </div>
+              <div class="hint" style="margin-bottom:12px">只刷新「官方 API」来源的余额</div>
+              <div class="set-card" style="margin-top:0">
+                <div class="set-row">
+                  <div class="set-text"><b>定时刷新</b><span>按固定间隔查询所有官方 API 的余额</span></div>
+                  <label class="switch"><input type="checkbox" id="upBalEnabled" /><i></i></label>
+                </div>
+                <div class="set-row">
+                  <div class="set-text"><b>刷新间隔</b><span>最小 1 秒；默认 5 秒</span></div>
+                  <div class="set-input"><input id="upBalSec" type="number" min="1" max="86400" step="1" /><em>秒</em></div>
+                </div>
+                <div class="set-row">
+                  <div class="set-text"><b>调用后刷新</b><span>每次用完某个官方 API 刷新一次</span></div>
+                  <label class="switch"><input type="checkbox" id="upBalAfter" /><i></i></label>
+                </div>
+                <div class="set-foot">
+                  <button id="upBalSave">保存</button>
+                  <span class="meta" id="upBalHint"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 第三方 API -->
+          <div class="tab-panel hidden" data-upanel="thirdparty">
+            <div class="card">
+              <div class="card-head"><h2>第三方 API</h2></div>
+              <div class="hint" style="margin-bottom:10px">兼容 OpenAI / Anthropic 协议请求协议需要与网关配置的协议一致，中继不做协议互转</div>
+              <div class="split">
+                <div><label for="tpName">名称</label><input id="tpName" placeholder="例如：某某网关" /></div>
+                <div><label for="tpBase">Base URL</label><input id="tpBase" placeholder="https://api.example.com/v1" /></div>
+              </div>
+              <div class="split">
+                <div><label for="tpProtocol">API 协议</label>
+                  <select id="tpProtocol">
+                    <option value="openai">OpenAI Chat Completions</option>
+                    <option value="anthropic">Anthropic Messages</option>
+                  </select>
+                </div>
+                <div><label for="tpKey">API Key</label><input id="tpKey" type="password" placeholder="sk-…" /></div>
+              </div>
+              <label>模型目录（第一个为默认模型）</label>
+              <div class="chip-box" id="tpModelChips"></div>
+              <div class="row" style="margin-top:8px">
+                <input id="tpModelInput" placeholder="输入模型名，回车添加，例如 gpt-4o-mini" style="flex:1" />
+                <button class="ghost small" id="tpModelAdd">添加</button>
+              </div>
+              <div class="row" style="margin-top:10px"><button id="tpAdd">添加第三方上游</button></div>
+              <div class="hint" id="tpHint"></div>
             </div>
           </div>
 
@@ -1394,26 +1815,29 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           <div class="tab-panel hidden" data-upanel="dsweb">
             <div class="card">
               <div class="card-head"><h2>DeepSeek 网页版账号</h2><div class="spacer"></div><span class="meta" id="upDsState">0 个账号</span></div>
-              <div class="hint" style="margin-bottom:10px">
-                一个中继账号可以连多个 DS 网页账号。登录后：①「数据同步 → 官方聊天记录」可选账号拉取历史；② 聊天按「已配置的上游」顺序参与转发（文字/图片/文档可用，语音与工具仍走 API）。
-              </div>
               <div class="hint" style="margin-bottom:10px;padding:9px 11px;border-radius:8px;border:1px solid color-mix(in srgb,var(--warn) 40%,var(--border));background:color-mix(in srgb,var(--warn) 8%,transparent);line-height:1.7">
                 <b>使用前请阅读</b><br>
-                1. 这是<b>逆向网页版接口</b>，不是官方 API；官方随时可能改协议或收紧风控，导致拉取/转发失效。<br>
-                2. 频繁切换账号、短时间大量拉取，可能触发风控甚至临时封禁，请控制频率、只同步需要的会话。<br>
-                3. 令牌用 AES-GCM 加密保存在本机 <span class="code" style="display:inline;padding:1px 4px">data/</span> 目录，接口不回显；删除账号会同时删除令牌。<br>
-                4. 网页账号的语音、联网搜索、文件解析能力以官方网页版为准，可能随时变化；命中限额会自动切到下一个账号。<br>
-                5. 因使用本功能导致的账号限制、数据差异或其它后果，由使用者自行承担。
+                1. 这是<b>逆向网页版接口</b>，不是官方 API；官方随时可能改协议或收紧风控，导致拉取/转发失效<br>
+                2. 频繁切换账号、短时间大量拉取，可能触发风控甚至临时封禁，请控制频率、只同步需要的会话<br>
+                3. 令牌用 AES-GCM 加密保存在本机 <span class="code" style="display:inline;padding:1px 4px">data/</span> 目录，接口不回显；删除账号会同时删除令牌<br>
+                4. 网页账号的语音、联网搜索、文件解析能力以官方网页版为准，可能随时变化；命中限额会自动切到下一个账号<br>
+                5. 因使用本功能导致的账号限制、数据差异或其它后果，由使用者自行承担
               </div>
               <div class="list" id="upDsList"><div class="empty">还没有账号</div></div>
-              <div class="row" style="flex-wrap:wrap;gap:8px;margin-top:12px">
-                <input id="upDsLabel" placeholder="备注名（可空，如「工作号」）" style="max-width:200px" />
-                <button id="upDsLogin">浏览器登录并添加</button>
+              <div class="ds-add">
+                <div class="ds-add-row">
+                  <label for="upDsLabel">备注名</label>
+                  <input id="upDsLabel" placeholder="可空，如「工作号」" maxlength="40" />
+                </div>
+                <div class="row" style="margin-top:8px"><button id="upDsLogin">浏览器登录并添加</button></div>
               </div>
-              <details style="margin-top:10px">
-                <summary class="meta" style="cursor:pointer">手动粘贴 userToken</summary>
-                <textarea id="upDsToken" rows="2" placeholder="粘贴 userToken" style="width:100%;margin-top:8px;font-family:var(--mono,monospace);font-size:12px"></textarea>
-                <div class="hint">F12 Console 执行 <span class="code" style="display:inline;padding:1px 4px">copy(JSON.parse(localStorage.userToken).value)</span> 后粘贴；显示 undefined 是正常的。</div>
+              <details class="ds-token-box" style="margin-top:12px">
+                <summary>手动粘贴 userToken</summary>
+                <label for="upDsLabel2">备注名</label>
+                <input id="upDsLabel2" placeholder="可空，如「备用号」" maxlength="40" />
+                <label for="upDsToken">userToken</label>
+                <textarea id="upDsToken" rows="3" placeholder="粘贴完整的 userToken"></textarea>
+                <div class="hint">F12 Console 执行 <span class="code" style="display:inline;padding:1px 4px">copy(JSON.parse(localStorage.userToken).value)</span> 后粘贴；显示 undefined 是正常的</div>
                 <div class="row" style="margin-top:8px"><button class="ghost" id="upDsAddToken">添加账号</button></div>
               </details>
               <div class="hint" id="upDsHint"></div>
@@ -1431,7 +1855,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
             <div class="card-head"><h2>账户信息</h2></div>
             <div class="grid">
               <div><div class="stat-label">用户名</div><div id="pUser">-</div></div>
-              <div><div class="stat-label">角色</div><div id="pRole">-</div></div>
+              <div><div class="stat-label">权限</div><div id="pRole">-</div></div>
               <div><div class="stat-label">中继版本</div><div id="pVersion">-</div></div>
             </div>
           </div>
@@ -1440,19 +1864,11 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
             <div class="card-head"><h2>修改密码</h2></div>
             <label for="cp">新密码（至少 8 位）</label>
             <div class="row"><input id="cp" type="password" class="grow" /><button id="changePass">修改</button></div>
-            <div class="hint">修改后当前登录会失效，该账号所有设备令牌也会一并失效。</div>
+            <div class="hint">修改后当前登录会失效，该账号所有设备令牌也会一并失效</div>
           </div>
 
 
-          <div class="card" id="usersCard">
-            <div class="card-head"><h2>账号管理</h2></div>
-            <div class="list" id="userList"></div>
-            <div class="split" style="margin-top:10px">
-              <div><label for="nu">新账号用户名</label><input id="nu" placeholder="3-32 位" /></div>
-              <div><label for="np">初始密码</label><input id="np" type="password" placeholder="至少 8 位" /></div>
-            </div>
-            <div class="row" style="margin-top:10px"><button id="userAdd">添加账号</button></div>
-          </div>
+
 
 
 
@@ -1465,7 +1881,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 <dialog id="dshDlg">
   <div style="padding:18px">
     <h3 style="margin:0 0 4px">DSH 浏览器授权</h3>
-    <div class="meta">若弹窗被拦截，可手动打开下面的地址。</div>
+    <div class="meta">若弹窗被拦截，可手动打开下面的地址</div>
     <div class="code" id="dshUrl" style="margin-top:8px"></div>
     <div class="row" style="margin-top:8px">
       <button class="ghost small" id="dshOpen">打开授权页</button>
@@ -1500,6 +1916,54 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   var pollTimer = null
 
   var $ = function (id) { return document.getElementById(id) }
+  /* 前端运行时错误上报：定位「xxx is not defined」这类只在特定操作出现的问题 */
+  var reportedErrors = {}
+  var reportClientError = function (info) {
+    try {
+      var key = String(info && info.message || '').slice(0, 120)
+      if (!key || reportedErrors[key]) return
+      reportedErrors[key] = 1
+      var body = JSON.stringify({
+        kind: info.kind || 'error',
+        message: String(info.message || '').slice(0, 500),
+        source: String(info.source || ''),
+        line: info.line || 0,
+        col: info.col || 0,
+        stack: String(info.stack || '').slice(0, 2000),
+        page: location.hash || location.pathname,
+      })
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon('/web/client-error', new Blob([body], { type: 'application/json' }))
+      } else {
+        fetch('/web/client-error', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: body,
+          keepalive: true,
+        }).catch(function () {})
+      }
+      toast('页面报错：' + key + '（已记录）')
+    } catch (e) { /* 上报失败不能再抛错 */ }
+  }
+  window.addEventListener('error', function (ev) {
+    reportClientError({
+      kind: 'error',
+      message: ev.message,
+      source: ev.filename,
+      line: ev.lineno,
+      col: ev.colno,
+      stack: ev.error && ev.error.stack,
+    })
+  })
+  window.addEventListener('unhandledrejection', function (ev) {
+    var reason = ev.reason
+    reportClientError({
+      kind: 'rejection',
+      message: reason && (reason.message || String(reason)),
+      stack: reason && reason.stack,
+    })
+  })
+
   var esc = function (s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
@@ -1512,22 +1976,6 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       (title ? '<div class="t">' + esc(title) + '</div>' : '') +
       (desc ? '<div class="d">' + esc(desc) + '</div>' : '') +
       '</div>'
-  }
-  /** UI 图标：只用于按钮/状态标识，静态字符串，不拼接用户输入 */
-  var uiIcon = function (name) {
-    var paths = {
-      api: '<path d="M14 3v5h5"/><path d="M14 3l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7z"/><path d="M9 13h6M9 17h4"/>',
-      dsh: '<path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"/><path d="M4 21a8 8 0 0 1 16 0"/>',
-      wallet: '<path d="M3 7a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/><path d="M16 12h4v4h-4a2 2 0 0 1 0-4z"/>',
-      refresh: '<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/>',
-      up: '<path d="M12 19V5"/><path d="M5 12l7-7 7 7"/>',
-      down: '<path d="M12 5v14"/><path d="M19 12l-7 7-7-7"/>',
-      edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>',
-      trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',
-      test: '<path d="M9 3h6"/><path d="M10 3v6L4.5 19a2 2 0 0 0 1.8 3h11.4a2 2 0 0 0 1.8-3L14 9V3"/><path d="M7 15h10"/>',
-      warn: '<path d="M12 3l10 18H2L12 3z"/><path d="M12 9v5"/><path d="M12 18h.01"/>',
-    }
-    return '<svg viewBox="0 0 24 24" aria-hidden="true">' + (paths[name] || paths.api) + '</svg>'
   }
   var toast = function (msg) {
     var el = $('toast')
@@ -1561,7 +2009,6 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     var d = new Date(at)
     return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate())
   }
-  var stamp = function (at) { return at ? dateText(at) + ' ' + clock(at) : '-' }
   var api = async function (path, options) {
     var init = Object.assign({ credentials: 'same-origin', headers: {} }, options || {})
     if (init.body && !init.headers['Content-Type']) init.headers['Content-Type'] = 'application/json'
@@ -1622,9 +2069,17 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 
   var renderBars = function () {
     var box = $('barChart')
+    // tip 也是 box 的子节点，清空后必须放回去，否则 hover 提示直接消失
     var tip = $('barTip')
+    if (!tip) {
+      tip = document.createElement('div')
+      tip.id = 'barTip'
+      tip.className = 'tip'
+    }
+    tip.classList.add('tip-bar')
     // 整体清空：只删 svg 会让空状态提示每渲染一次追加一行
     while (box.firstChild) box.removeChild(box.firstChild)
+    box.appendChild(tip)
     var legend = $('barLegend')
     legend.innerHTML = ''
     if (!series || !series.services.length) {
@@ -1634,7 +2089,9 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     var list = series.services
     var buckets = series.buckets
     var n = buckets.length
-    var W = 680, H = 210, padL = 42, padR = 8, padT = 10, padB = 26
+    // 宽度跟随容器：固定 680 在宽屏会被拉扁，柱子间距失真
+    var W = Math.max(540, Math.min(1500, Math.round(box.clientWidth || 680)))
+    var H = 210, padL = 42, padR = 8, padT = 10, padB = 26
     var innerW = W - padL - padR
     var innerH = H - padT - padB
     var max = 1
@@ -1662,11 +2119,38 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         var h = (v / max) * innerH
         var y2 = padT + innerH - acc - h
         var rect = mk('rect', { x: x, y: y2, width: bw, height: Math.max(1.2, h), fill: metaOf(list[j2].service).color, rx: 1.3 })
-        bindTip(rect, box, tip, buckets[i2].label, metaOf(list[j2].service).name, v + ' 次')
         svg.appendChild(rect)
         acc += h
       }
     }
+    // 每个时间桶铺一层透明命中区：鼠标放到柱子上能看到该时刻全部服务的明细
+    for (var i4 = 0; i4 < n; i4++) {
+      ;(function (idx) {
+        var hit = mk('rect', { x: padL + slot * idx, y: padT, width: slot, height: innerH, fill: 'transparent' })
+        hit.addEventListener('mouseenter', function () {
+          var rows = []
+          var total = 0
+          for (var k = 0; k < list.length; k++) {
+            var val = list[k].requests[idx] || 0
+            if (!val) continue
+            total += val
+            rows.push('<i style="background:' + metaOf(list[k].service).color + '"></i>' +
+              esc(metaOf(list[k].service).name) + '：' + fmtNum(val) + ' 次')
+          }
+          var hostRect = box.getBoundingClientRect()
+          var svgRect = svg.getBoundingClientRect()
+          tip.innerHTML = '<b>' + esc(buckets[idx].label) + '</b>' +
+            '<div class="tip-rows">' + (rows.length ? rows.join('') : '无调用') + '</div>' +
+            (rows.length > 1 ? '<div class="tip-sum">合计 ' + fmtNum(total) + ' 次</div>' : '')
+          tip.style.left = (svgRect.left - hostRect.left + ((padL + slot * idx + slot / 2) / W) * svgRect.width) + 'px'
+          tip.style.top = (svgRect.top - hostRect.top + 4) + 'px'
+          tip.classList.add('show')
+        })
+        hit.addEventListener('mouseleave', function () { tip.classList.remove('show') })
+        svg.appendChild(hit)
+      })(i4)
+    }
+
     // 刻度：约 6 个，且一定包含最后一格（否则看不出窗口截止到什么时候）
     var step = Math.max(1, Math.ceil((n - 1) / 6))
     var ticks = []
@@ -1692,18 +2176,6 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       item.appendChild(document.createTextNode(metaOf(s.service).name))
       legend.appendChild(item)
     })
-  }
-
-  var bindTip = function (node, host, tip, xLabel, seriesName, valueText) {
-    node.addEventListener('mouseenter', function () {
-      var hr = host.getBoundingClientRect()
-      var r = node.getBoundingClientRect()
-      tip.innerHTML = '<b>' + esc(xLabel) + '</b><br>' + esc(seriesName) + '：' + esc(valueText)
-      tip.style.left = (r.left - hr.left + r.width / 2) + 'px'
-      tip.style.top = (r.top - hr.top) + 'px'
-      tip.classList.add('show')
-    })
-    node.addEventListener('mouseleave', function () { tip.classList.remove('show') })
   }
 
   var renderArea = function (container, values, color, labels) {
@@ -1751,7 +2223,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     if (!series) return
     var list = series.services.filter(function (s) { return s.totalRequests > 0 })
     if (!list.length) {
-      grid.innerHTML = '<div class="card"><div class="empty">还没有调用记录。客户端接入并发起对话后，这里会按服务显示面积图。</div></div>'
+      grid.innerHTML = '<div class="card"><div class="empty">还没有调用记录。客户端接入并发起对话后，这里会按服务显示面积图</div></div>'
       return
     }
     var labels = series.buckets.map(function (b) { return b.label })
@@ -1848,7 +2320,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       ['同步请求上限', bytes(runtime.maxSyncBody)],
       ['单文件上限', bytes(runtime.maxFileBytes)],
       ['转发前缀', (runtime.proxyPrefixes || []).join(' ')],
-      ['自动备份', (runtime.backup ? runtime.backup.intervalHours + ' 小时 / 保留 ' + runtime.backup.keep + ' 份' : '-')],
+      ['自动备份', (runtime.backup ? (runtime.backup.enabled ? ('每 ' + runtime.backup.intervalHours + ' 小时，保留 ' + runtime.backup.keep + ' 份') : '未开启') : '-')],
       ['续推缓冲', runtime.stream && runtime.stream.enabled ? '开启 · TTL ' + Math.round(runtime.stream.ttlMs / 60000) + ' 分钟' : '关闭'],
     ]
     rows.forEach(function (row) {
@@ -1885,6 +2357,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       setText('updateDate', '-')
       setText('updateHint', (data.error || '未知错误') + (data.hint ? String.fromCharCode(10) + data.hint : ''))
       if (link) link.classList.add('hidden')
+      if ($('updateApply')) $('updateApply').classList.add('hidden')
       return
     }
     setText('updateLatest', 'v' + (data.latest || '-'))
@@ -1892,13 +2365,15 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     if (data.hasUpdate) {
       meta.textContent = '有新版本'
       meta.style.color = 'var(--warn)'
+      if ($('updateApply')) $('updateApply').classList.toggle('hidden', !data.downloadUrl)
       var text = '当前 v' + data.current + ' → 最新 v' + data.latest
       if (data.notes) text += String.fromCharCode(10) + String.fromCharCode(10) + data.notes
       setText('updateHint', text)
     } else {
       meta.textContent = '已是最新'
       meta.style.color = 'var(--ok)'
-      setText('updateHint', '当前 v' + data.current + ' 已是最新，上次检查 ' + fmtWhen(data.checkedAt) + '。')
+      setText('updateHint', '当前 v' + data.current + ' 已是最新，上次检查 ' + fmtWhen(data.checkedAt))
+      if ($('updateApply')) $('updateApply').classList.add('hidden')
     }
     if (link) {
       if (data.releaseUrl) {
@@ -2009,13 +2484,74 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     }
   }
 
+  var currentIdentity = null
+
+  /** 顶栏头像与名称：优先用「显示身份」，没有头像就退回首字母 */
+  var applyIdentity = function () {
+    if (!state) return
+    var shown = (state.identity && state.identity.name) || state.user.displayName || state.user.username
+    var avatar = (state.identity && state.identity.avatar) || state.user.avatar || ''
+    setText('whoText', shown)
+    var box = $('userAvatar')
+    if (!box) return
+    if (avatar) {
+      if (box.tagName !== 'IMG' || box.getAttribute('src') !== avatar) {
+        var img = document.createElement('img')
+        img.className = 'avatar'
+        img.src = avatar
+        img.alt = ''
+        img.referrerPolicy = 'no-referrer'
+        img.onerror = function () {
+          var span = document.createElement('span')
+          span.className = 'avatar'
+          span.textContent = (shown || 'A').slice(0, 1).toUpperCase()
+          box.replaceWith(span)
+          span.id = 'userAvatar'
+        }
+        box.replaceWith(img)
+        img.id = 'userAvatar'
+      }
+    } else {
+      box.textContent = (shown || 'A').slice(0, 1).toUpperCase()
+    }
+  }
+
+  var identityLoaded = false
+  var renderIdentity = async function () {
+    if (!state || !$('idSource')) return
+    if (!identityLoaded) {
+      try {
+        currentIdentity = await api('/api/v1/identity')
+        identityLoaded = true
+      } catch (e) { return }
+    }
+    var data = currentIdentity
+    if (!data) return
+    var sel = $('idSource')
+    sel.innerHTML = ''
+    ;(data.options || []).forEach(function (opt) {
+      var o = document.createElement('option')
+      o.value = opt.value
+      o.textContent = opt.label + (opt.detail ? ' · ' + opt.detail : '')
+      sel.appendChild(o)
+    })
+    sel.value = (data.identity && data.identity.source) || 'local'
+    // 来源账号可能已被删除：回落到本地，避免下拉停在无效项
+    if (![...sel.options].some(function (o) { return o.value === sel.value })) sel.value = 'local'
+    if ($('idName')) $('idName').value = (data.settings && data.settings.name) || ''
+    if ($('idAvatar')) $('idAvatar').value = (data.settings && data.settings.avatar) || ''
+    if ($('idLocal')) $('idLocal').classList.toggle('hidden', sel.value !== 'local')
+    setText('idMeta', '当前：' + ((data.identity && data.identity.name) || '-'))
+    setText('idPreview', (data.identity && data.identity.avatar) ? '已设置头像' : '使用首字母头像')
+  }
+
   var render = function () {
     if (!state) return
     $('loginView').classList.add('hidden')
     $('app').classList.remove('hidden')
     setText('brandName', '中继控制台')
-    setText('whoText', state.user.username + (state.user.isAdmin ? ' · 管理员' : ''))
-    setText('userAvatar', (state.user.username || 'A')[0].toUpperCase())
+    setText('brandVer', 'v' + (state.version || ''))
+    applyIdentity()
     var chip = $('syncChip')
     chip.textContent = state.secure ? 'HTTPS' : 'HTTP'
     // 协议只是标识，不是告警：HTTP 用中性 chip，HTTPS 才用绿色
@@ -2028,6 +2564,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       : '上游未声明 HTTPS（隧道可加 X-Forwarded-Proto: https）')
     setText('pUser', state.user.username)
     setText('pRole', state.user.isAdmin ? '管理员' : '普通账号')
+    void renderIdentity()
     setText('pVersion', 'v' + state.version)
     var defaultDsh = state.dshAccounts.find(function (a) { return a.isDefault && a.status === 'ok' })
     setText('envText', !state.envUpstream
@@ -2038,11 +2575,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     setText('dshHint', '授权回调：' + (state.dshRedirectUri || '-'))
     $('relayName').value = state.name || ''
     var isAdmin = state.user.isAdmin
-    $('usersCard').classList.toggle('hidden', !isAdmin)
     $('maintCard').classList.toggle('hidden', !isAdmin)
     $('auditCard').classList.toggle('hidden', !isAdmin)
-    // 表单已迁到「上游接口」页；这里判空，避免旧元素不存在时整页初始化失败
-    if ($('upForm')) $('upForm').classList.toggle('hidden', !isAdmin)
     $('backupCreate').classList.toggle('hidden', !isAdmin)
     if ($('clearChatsBtn')) {
       $('clearChatsBtn').disabled = !isAdmin
@@ -2052,7 +2586,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     setText('sTrash', state.counts ? state.counts.trash : 0)
     setText('sCursor', state.stats ? state.stats.cursor : 0)
     setText('sRetention', (state.retentionDays || 7) + ' 天')
-    renderUpstreams(); renderDsh(); renderTokens(); renderUsers(); renderOps(); renderRetention()
+    renderDsh(); renderTokens(); renderOps(); renderRetention(); renderIdentity()
     if (usage) renderUsage()
     if (isAdmin) { loadBackups(); loadAudit() }
     void loadMoreSettings()
@@ -2062,7 +2596,6 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 
 
   /* ---------------- 上游接口（统一优先级） ---------------- */
-  var upAllCache = []
   var upTab = 'configured'
   var upDsJob = ''
   var upDsTimer = null
@@ -2079,8 +2612,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       upDsAccounts = data.accounts || []
       renderUpDsAccounts()
       setText('upDsHint', upDsAccounts.length
-        ? '共 ' + upDsAccounts.length + ' 个账号；拉取时可在「数据同步」里切换。'
-        : '点击「浏览器登录并添加」，在弹窗里完成 DeepSeek 网页版登录即可。')
+        ? ''
+        : '点击「浏览器登录并添加」，在弹窗里完成 DeepSeek 网页版登录即可')
     } catch (e) {
       setText('upDsHint', e.message)
     }
@@ -2121,16 +2654,16 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       row.appendChild(name)
       var renameBtn = document.createElement('button')
       renameBtn.className = 'ghost small'
-      renameBtn.textContent = '改名'
+      renameBtn.textContent = '重命名'
       renameBtn.onclick = async function () {
-        var next = prompt('账号备注名', a.label || a.account || '')
+        var next = prompt('账号名称', a.label || a.account || '')
         if (next === null || !next.trim()) return
         try {
           await api('/api/v1/dsweb/accounts/' + encodeURIComponent(a.id), {
             method: 'PUT', body: JSON.stringify({ label: next.trim() }),
           })
           await loadUpDsStatus()
-          toast('已改名')
+          toast('重命名成功')
         } catch (e) { toast(e.message) }
       }
       row.appendChild(renameBtn)
@@ -2173,7 +2706,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       delBtn.className = 'ghost small danger'
       delBtn.textContent = '删除'
       delBtn.onclick = async function () {
-        if (!confirm('删除账号「' + (a.label || a.account || a.id) + '」？已同步的会话和附件不受影响。')) return
+        if (!confirm('删除账号「' + (a.label || a.account || a.id) + '」？已同步的会话和附件不受影响')) return
         try {
           await api('/api/v1/dsweb/accounts/' + encodeURIComponent(a.id), { method: 'DELETE' })
           await loadUpDsStatus()
@@ -2207,7 +2740,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         upDsJob = ''
         if (st.status === 'done') {
           toast('DS 账号已添加')
-          setText('upDsHint', '登录成功，账号已加入列表。')
+          setText('upDsHint', '登录成功，账号已加入列表')
           if ($('upDsLabel')) $('upDsLabel').value = ''
           void loadUpDsStatus()
         } else {
@@ -2244,280 +2777,12 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       p.classList.toggle('hidden', p.getAttribute('data-upanel') !== name)
     })
     if (name === 'configured') loadUpAll()
-    if (name === 'dsh') renderDsh()
+    if (name === 'dsh') { renderDsh(); void loadDshBalance() }
     if (name === 'dsweb') void loadUpDsStatus()
+    if (name === 'api') void loadUpBalance()
   }
 
-  var loadUpAll = async function () {
-    if (!state || !state.user.isAdmin) {
-      var box = $('upAllList')
-      if (box) box.innerHTML = '<div class="empty">仅管理员可管理上游</div>'
-      return
-    }
-    try {
-      var r = await api('/api/v1/upstreams/all')
-      upAllCache = r.upstreams || []
-      renderUpAll()
-    } catch (e) {
-      var box2 = $('upAllList')
-      if (box2) box2.innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>'
-    }
-  }
-
-  var renderUpAll = function () {
-    var box = $('upAllList')
-    if (!box) return
-    box.innerHTML = ''
-    if (!upAllCache.length) {
-      box.innerHTML = '<div class="empty">还没有配置任何上游。到「登录 DSH 账号」或「API 接入」添加。</div>'
-      return
-    }
-    upAllCache.forEach(function (u, index) {
-      var row = document.createElement('div')
-      row.className = 'up-row' + (u.enabled ? '' : ' off')
-      var hasBalance = u.balance !== undefined && u.balance !== null && Number.isFinite(Number(u.balance))
-      var balance = hasBalance ? Number(u.balance) : null
-      var minBalance = Number(u.minBalance || 0)
-      var low = hasBalance && minBalance > 0 && balance < minBalance
-
-      var rank = document.createElement('div')
-      rank.className = 'up-rank'
-      rank.textContent = String(index + 1)
-      row.appendChild(rank)
-
-      var isWeb = u.source === 'dsweb'
-      var ico = document.createElement('div')
-      ico.className = 'up-ico ' + (u.source === 'dsh' || isWeb ? 'dsh' : 'api') + (low ? ' low' : '')
-      ico.innerHTML = uiIcon(low ? 'warn' : (u.source === 'dsh' || isWeb ? 'dsh' : 'api'))
-      ico.title = low ? '余额低于阈值' : (u.source === 'dsh' ? 'DSH 账号' : isWeb ? 'DS 网页账号' : 'API 上游')
-      row.appendChild(ico)
-
-      var main = document.createElement('div')
-      main.className = 'up-main'
-      var name = document.createElement('div')
-      name.className = 'up-name'
-      name.appendChild(document.createTextNode(u.name || '(未命名)'))
-      var kind = document.createElement('span')
-      kind.className = 'pill'
-      kind.textContent = u.source === 'dsh' ? 'DSH 账号' : isWeb ? 'DS 网页' : 'API'
-      name.appendChild(kind)
-      if (isWeb && Number(u.limitedUntil) > Date.now()) {
-        var lim = document.createElement('span')
-        lim.className = 'pill bad'
-        lim.textContent = '限额中'
-        lim.title = (u.limitedReason || '额度用完') + ' · 恢复 ' + new Date(Number(u.limitedUntil)).toLocaleString()
-        name.appendChild(lim)
-      }
-      if (!u.enabled) {
-        var off = document.createElement('span')
-        off.className = 'pill bad'
-        off.textContent = '停用'
-        name.appendChild(off)
-      }
-      if (low) {
-        var lowPill = document.createElement('span')
-        lowPill.className = 'pill bad'
-        lowPill.textContent = '余额不足'
-        name.appendChild(lowPill)
-      } else if (hasBalance) {
-        var okPill = document.createElement('span')
-        okPill.className = 'pill ok'
-        okPill.textContent = '余额正常'
-        name.appendChild(okPill)
-      }
-      if (u.balanceError) {
-        var errPill = document.createElement('span')
-        errPill.className = 'pill warn'
-        errPill.textContent = '余额查询失败'
-        errPill.title = u.balanceError
-        name.appendChild(errPill)
-      }
-      main.appendChild(name)
-
-      var meta = document.createElement('div')
-      meta.className = 'up-meta'
-      var bits = []
-      if (u.source === 'api' && u.baseUrl) bits.push(u.baseUrl)
-      if (isWeb) {
-        bits.push('聊天 + 文件解析 + 网页搜索（一体）')
-        if (Number(u.limitedUntil) > Date.now()) bits.push('限额至 ' + new Date(Number(u.limitedUntil)).toLocaleString())
-      }
-      if (u.source === 'dsh') bits.push('状态 ' + (u.status || 'unknown'))
-      bits.push('优先级 ' + u.priority)
-      if (minBalance > 0) bits.push('阈值 ' + minBalance)
-      if (hasBalance) {
-        bits.push('余额 ' + (u.balanceCurrency ? u.balanceCurrency + ' ' : '') + balance)
-        if (u.balanceCheckedAt) bits.push('查于 ' + clock(u.balanceCheckedAt))
-      } else if (u.source === 'api') {
-        bits.push(u.balanceError ? '余额查询失败' : '余额未查询')
-      }
-      if (u.source === 'dsh' && u.wallets && u.wallets.length > 1) bits.push('钱包 ' + u.wallets.length + ' 项')
-      meta.textContent = bits.join(' · ')
-      main.appendChild(meta)
-      row.appendChild(main)
-
-      // 余额阈值：DSH 实时可查；API 上游用「刷新」后的缓存余额判断；DS 网页账号没有余额概念
-      var th = document.createElement('label')
-      th.className = 'up-thresh'
-      th.style.display = isWeb ? 'none' : ''
-      th.appendChild(document.createTextNode('阈值'))
-      var inp = document.createElement('input')
-      inp.type = 'number'
-      inp.min = '0'
-      inp.step = '0.01'
-      inp.value = String(minBalance || 0)
-      inp.title = u.source === 'dsh' ? '余额低于该值时跳过此账号' : '余额低于该值时跳过此 API（先点刷新写入余额缓存）'
-      inp.onchange = function () {
-        patchUp(u, { minBalance: Number(inp.value) || 0 })
-      }
-      th.appendChild(inp)
-      if (!isWeb) row.appendChild(th)
-
-      var acts = document.createElement('div')
-      acts.className = 'up-acts'
-      var up = document.createElement('button')
-      up.className = 'ghost small'
-      up.innerHTML = uiIcon('up') + '<span>上移</span>'
-      up.title = '提高优先级'
-      up.disabled = index === 0
-      up.onclick = function () { moveUp(index) }
-      var down = document.createElement('button')
-      down.className = 'ghost small'
-      down.innerHTML = uiIcon('down') + '<span>下移</span>'
-      down.title = '降低优先级'
-      down.disabled = index === upAllCache.length - 1
-      down.onclick = function () { moveDown(index) }
-      var refresh = document.createElement('button')
-      refresh.className = 'ghost small'
-      refresh.innerHTML = uiIcon('refresh') + '<span>余额</span>'
-      refresh.title = u.source === 'dsh' ? '刷新 DSH 资料与余额' : '查询 API Key 余额并写入缓存'
-      refresh.onclick = function () { refreshUp(u) }
-      if (isWeb) refresh.classList.add('hidden')
-      var toggle = document.createElement('button')
-      toggle.className = 'ghost small'
-      toggle.textContent = u.enabled ? '停用' : '启用'
-      toggle.title = isWeb ? '停用后仍可同步聊天记录，但不会参与聊天转发' : '停用后不参与转发'
-      toggle.onclick = function () { patchUp(u, { enabled: !u.enabled }) }
-      if (u.source !== 'dsh') acts.appendChild(toggle)
-      var rename = document.createElement('button')
-      rename.className = 'ghost small'
-      rename.innerHTML = uiIcon('edit') + '<span>改名</span>'
-      rename.onclick = function () {
-        var next = prompt('新的名称', u.name || '')
-        if (next === null || !next.trim()) return
-        patchUp(u, { name: next.trim() })
-      }
-      var del = document.createElement('button')
-      del.className = 'ghost small'
-      del.innerHTML = uiIcon('trash') + '<span>删除</span>'
-      del.onclick = function () { removeUp(u) }
-      acts.appendChild(up); acts.appendChild(down)
-      if (!isWeb) acts.appendChild(refresh)
-      if (u.source === 'api') {
-        var test = document.createElement('button')
-        test.className = 'ghost small'
-        test.innerHTML = uiIcon('test') + '<span>检测</span>'
-        test.title = '请求 /models 检测连通性与 Key'
-        test.onclick = function () { testUp(u) }
-        acts.appendChild(test)
-      }
-      acts.appendChild(rename); acts.appendChild(del)
-      row.appendChild(acts)
-
-      box.appendChild(row)
-    })
-  }
-
-  /** 交换两行优先级：直接按索引写回 priority，最直观 */
-  var swapPriority = async function (a, b) {
-    if (a < 0 || b < 0 || a >= upAllCache.length || b >= upAllCache.length) return
-    var x = upAllCache[a]
-    var y = upAllCache[b]
-    // 用位置索引作优先级，保证严格有序
-    await patchUp(x, { priority: b }, true)
-    await patchUp(y, { priority: a }, true)
-    await loadUpAll()
-  }
-  var moveUp = function (i) { return swapPriority(i, i - 1) }
-  var moveDown = function (i) { return swapPriority(i, i + 1) }
-
-  var patchUp = async function (u, patch, silent) {
-    try {
-      if (patch.priority !== undefined || patch.minBalance !== undefined) {
-        await api('/api/v1/upstreams/' + (u.source === 'dsh' ? 'dsh' : 'api') + '/' +
-          encodeURIComponent(u.id) + '/priority', {
-          method: 'PATCH',
-          body: JSON.stringify({
-            priority: patch.priority,
-            minBalance: patch.minBalance,
-          }),
-        })
-      }
-      if (patch.enabled !== undefined) {
-        await api('/api/v1/upstreams/' + encodeURIComponent(u.id), {
-          method: 'PATCH', body: JSON.stringify({ enabled: Boolean(patch.enabled) }),
-        })
-      }
-      if (patch.name !== undefined) {
-        // 改名复用既有的上游/DSH 更新接口
-        if (u.source === 'dsh') {
-          await api('/api/v1/dsh/accounts/' + encodeURIComponent(u.id), {
-            method: 'PATCH', body: JSON.stringify({ name: patch.name }),
-          })
-        } else {
-          await api('/api/v1/upstreams/' + encodeURIComponent(u.id), {
-            method: 'PATCH', body: JSON.stringify({ name: patch.name }),
-          })
-        }
-      }
-      if (!silent) {
-        toast('已保存')
-        await loadUpAll()
-      }
-    } catch (e) {
-      toast(e.message)
-      await loadUpAll()
-    }
-  }
-
-  var removeUp = async function (u) {
-    if (!confirm('删除上游「' + (u.name || u.id) + '」？')) return
-    try {
-      if (u.source === 'dsh') {
-        await api('/api/v1/dsh/accounts/' + encodeURIComponent(u.id), { method: 'DELETE' })
-      } else {
-        await api('/api/v1/upstreams/' + encodeURIComponent(u.id), { method: 'DELETE' })
-      }
-      toast('已删除')
-      await loadUpAll()
-      renderDsh(); renderUpstreams()
-    } catch (e) { toast(e.message) }
-  }
-
-  var refreshUp = async function (u) {
-    try {
-      if (u.source === 'dsh') {
-        await api('/api/v1/dsh/accounts/' + encodeURIComponent(u.id) + '/refresh', { method: 'POST', body: '{}' })
-      } else {
-        await api('/api/v1/upstreams/' + encodeURIComponent(u.id) + '/balance', { method: 'POST', body: '{}' })
-      }
-      toast('余额已刷新')
-      await loadUpAll()
-      renderDsh(); renderUpstreams()
-    } catch (e) {
-      toast(e.message)
-      await loadUpAll()
-    }
-  }
-
-  var testUp = async function (u) {
-    if (u.source !== 'api') return
-    try {
-      var r = await api('/api/v1/upstreams/' + encodeURIComponent(u.id) + '/test', { method: 'POST', body: '{}' })
-      toast((r.ok ? '连通正常' : '连通失败') + ' · HTTP ' + r.status + ' · ' + fmtMs(r.ms) + (r.hint ? ' · ' + r.hint : ''))
-    } catch (e) { toast(e.message) }
-  }
-
+  // 标签点击：只在这里绑一次（之前误删过，切换会失效）
   ;(function () {
     var tabs = $('upTabs')
     if (!tabs) return
@@ -2528,70 +2793,1046 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     })
   })()
 
-  var renderUpstreams = function () {
-    var list = $('upList')
-    if (!list) return
-    list.innerHTML = ''
-    if (!state.upstreams.length) {
-      list.innerHTML = '<div class="empty">' + (state.envUpstream
-        ? '还没有配置上游，当前使用环境变量中的 ' + esc(state.envUpstream.baseUrl)
-        : '上游由管理员统一配置') + '</div>'
+  /* ---------------- 上游积木编排（行模型，DS 账号一块一个） ---------------- */
+  var BOARD_CAPS = [
+    { key: 'chat', label: '文字聊天' },
+    { key: 'files', label: '文件解析' },
+    { key: 'search', label: '网页搜索' },
+    { key: 'speech', label: '语音服务' },
+  ]
+  var boardBlocks = []
+  var boardRoutes = { chat: [], files: [], search: [], speech: [] }
+  /** DS 独立路线：null = 未配置（全部账号参与），数组 = 严格顺序 */
+  var boardDsLane = null
+  var boardDragDs = false
+  var boardSaveTimer = null
+
+  var isDsBlock = function (b) { return Boolean(b) && (b.source === 'dsweb' || b.kind === 'dsweb') }
+  var blockKeyOf = function (b) { return b.source === 'dsh' ? 'dsh:' + b.id : b.id }
+  var blockByKey = function (key) {
+    for (var i = 0; i < boardBlocks.length; i++) if (blockKeyOf(boardBlocks[i]) === key) return boardBlocks[i]
+    return null
+  }
+  var MODEL_ALIAS = {
+    'deepseek-flash': 'DeepSeek-Flash',
+    'deepseek-v4-flash': 'DeepSeek-Flash',
+    'deepseek-v4.1-flash': 'DeepSeek-Flash',
+    'deepseek-chat': 'DeepSeek-Chat',
+    'deepseek-pro': 'DeepSeek-Pro',
+    'deepseek-v4-pro': 'DeepSeek-Pro',
+    'deepseek-v4.1-pro': 'DeepSeek-Pro',
+    'deepseek-reasoner': 'DeepSeek-Pro',
+  }
+  var canonModel = function (name) {
+    var v = String(name == null ? '' : name).trim()
+    if (!v) return ''
+    return MODEL_ALIAS[v.toLowerCase()] || v
+  }
+  var isThirdPartyBlock = function (b) {
+    return Boolean(b) && (b.source === 'thirdparty' || b.kind === 'thirdparty')
+  }
+  var modelsOf = function (b) {
+    if (!b) return []
+    if (isDsBlock(b)) return ['DeepSeek-Chat']
+    var list = Array.isArray(b.models) ? b.models.filter(Boolean) : []
+    if (list.length) return isThirdPartyBlock(b) ? list : list.map(canonModel)
+    if (isThirdPartyBlock(b)) return []
+    return ['DeepSeek-Flash', 'DeepSeek-Pro']
+  }
+  var modelOfEntry = function (entry) {
+    if (!entry) return ''
+    var block = blockByKey(entry.id)
+    if (entry.model) return isThirdPartyBlock(block) ? entry.model : canonModel(entry.model)
+    var models = modelsOf(block)
+    return models[0] || ''
+  }
+  var blockAccent = function (b) {
+    if (isDsBlock(b)) return '#818cf8'
+    if (b.source === 'dsh') return '#34d399'
+    if (b.source === 'thirdparty' || b.kind === 'thirdparty') return '#fbbf24'
+    if (b.kind === 'deepseek') return '#60a5fa'
+    return '#94a3b8'
+  }
+  var blockLabel = function (b) {
+    if (b.source === 'dsh') return 'DSH 账号'
+    if (isDsBlock(b)) return 'DS 账号'
+    if (b.source === 'thirdparty' || b.kind === 'thirdparty') return '第三方 API'
+    return b.kind === 'deepseek' ? 'DS API' : 'API'
+  }
+  var blockSupports = function (b, cap) {
+    if (!b || isDsBlock(b)) return false
+    if (isThirdPartyBlock(b)) return cap === 'chat'
+    return true
+  }
+  var blockCaps = function (b) {
+    if (isDsBlock(b)) return '文字 · 文件 · 搜索（独立路线）'
+    if (b.source === 'thirdparty' || b.kind === 'thirdparty') return '文字聊天'
+    return '文字 · 文件 · 搜索 · 语音'
+  }
+
+  /* DS 独立路线：账号积木 + 语音服务积木的有序列表
+     null = 还没配置过（全部账号参与）；数组 = 严格按列表，[] = 不启用 DS */
+  var dsAllBlocks = function () { return boardBlocks.filter(isDsBlock) }
+  var dsVoiceBlocks = function () {
+    return boardBlocks.filter(function (b) { return !isDsBlock(b) && blockSupports(b, 'speech') })
+  }
+  var isDsWebId = function (id) { return String(id).indexOf('dsweb') === 0 }
+  var dsLaneIds = function () {
+    if (Array.isArray(boardDsLane)) return boardDsLane.slice()
+    return dsAllBlocks().map(blockKeyOf)
+  }
+  var dsAccountIds = function () { return dsLaneIds().filter(isDsWebId) }
+  var dsVoiceIds = function () { return dsLaneIds().filter(function (id) { return !isDsWebId(id) }) }
+  var dsComposeLane = function (accounts, voices) { return accounts.concat(voices) }
+  var dsNodeMeta = function (b) {
+    if (isDsBlock(b)) return 'DeepSeek-Chat'
+    return '语音服务 · ' + blockLabel(b)
+  }
+  /** 往某一列里插入积木；index 是「该列内」的位置 */
+  var dsLaneInsert = function (key, index, kind) {
+    var ids = dsLaneIds()
+    if (ids.indexOf(key) >= 0) {
+      toast(kind === 'ds' ? '这个 DS 账号已经在路线里了' : '这个语音来源已经在路线里了')
       return
     }
-    state.upstreams.forEach(function (u) {
-      var row = document.createElement('div')
-      row.className = 'item'
-      var name = document.createElement('span')
-      name.className = 'name'
-      name.innerHTML = esc(u.name) + (u.isDefault ? ' <span class="pill">默认</span>' : '') +
-        (u.enabled ? '' : ' <span class="pill bad">停用</span>') +
-        (u.hasKey ? ' <span class="pill ok">有 Key</span>' : ' <span class="pill warn">透传 / DSH</span>')
-      var base = document.createElement('span')
-      base.className = 'meta'
-      base.textContent = u.baseUrl
-      row.appendChild(name); row.appendChild(base)
-      var test = document.createElement('button')
-      test.className = 'ghost small'
-      test.textContent = '测试'
-      test.onclick = async function () {
-        test.disabled = true
-        try {
-          var r = await api('/api/v1/upstreams/' + encodeURIComponent(u.id) + '/test', { method: 'POST', body: '{}' })
-          toast((r.ok ? '连接成功 ' : '连接失败 ') + r.status + (r.hint ? ' · ' + r.hint : ''))
-        } catch (e) { toast(e.message) } finally { test.disabled = false }
-      }
-      row.appendChild(test)
-      if (state.user.isAdmin) {
-        if (!u.isDefault) {
-          var def = document.createElement('button')
-          def.className = 'ghost small'
-          def.textContent = '设为默认'
-          def.onclick = async function () {
-            await api('/api/v1/upstreams/' + encodeURIComponent(u.id), { method: 'PATCH', body: JSON.stringify({ isDefault: true }) })
-            await load(); toast('已设为默认')
-          }
-          row.appendChild(def)
-        }
-        var del = document.createElement('button')
-        del.className = 'danger small'
-        del.textContent = '删除'
-        del.onclick = async function () {
-          if (!confirm('删除上游 ' + u.name + '？')) return
-          await api('/api/v1/upstreams/' + encodeURIComponent(u.id), { method: 'DELETE' })
-          await load(); toast('已删除')
-        }
-        row.appendChild(del)
-      }
-      list.appendChild(row)
+    var accounts = dsAccountIds()
+    var voices = dsVoiceIds()
+    if (kind === 'ds') {
+      var at = index === undefined || index === null ? accounts.length : Math.max(0, Math.min(index, accounts.length))
+      accounts.splice(at, 0, key)
+    } else {
+      var vat = index === undefined || index === null ? voices.length : Math.max(0, Math.min(index, voices.length))
+      voices.splice(vat, 0, key)
+    }
+    boardDsLane = dsComposeLane(accounts, voices)
+    renderDsPanel(); saveBoard()
+  }
+  var dsLaneRemove = function (key) {
+    boardDsLane = dsLaneIds().filter(function (id) { return id !== key })
+    renderDsPanel(); saveBoard()
+  }
+  /** 列内重排：只在自己那一列移动 */
+  var dsLaneReorder = function (key, index, kind) {
+    var accounts = dsAccountIds()
+    var voices = dsVoiceIds()
+    var list = kind === 'ds' ? accounts : voices
+    var from = list.indexOf(key)
+    if (from < 0) return
+    list.splice(from, 1)
+    list.splice(Math.max(0, Math.min(index, list.length)), 0, key)
+    boardDsLane = dsComposeLane(accounts, voices)
+    renderDsPanel(); saveBoard()
+  }
+  var dsLaneClear = function () {
+    boardDsLane = []
+    renderDsPanel(); saveBoard()
+  }
+
+  var renderBoardRails = function () {
+    var box = $('boardRails')
+    if (!box) return
+    box.innerHTML = ''
+    BOARD_CAPS.forEach(function (cap) {
+      var rail = document.createElement('div')
+      rail.className = 'rail'
+      var name = document.createElement('b')
+      name.textContent = cap.label
+      rail.appendChild(name)
+      box.appendChild(rail)
     })
   }
+
+  var modalShell = function (title, sub) {
+    var mask = document.createElement('div')
+    mask.className = 'bx-mask'
+    var card = document.createElement('div')
+    card.className = 'bx-card'
+    var h = document.createElement('h3')
+    h.textContent = title
+    var s2 = document.createElement('div')
+    s2.className = 'bx-sub'
+    s2.textContent = sub || ''
+    card.appendChild(h); card.appendChild(s2)
+    mask.appendChild(card)
+    mask.onclick = function (e) { if (e.target === mask) mask.remove() }
+    document.body.appendChild(mask)
+    return { mask: mask, card: card }
+  }
+
+  var openModelPicker = function (block, title, onPick, only) {
+    var ui = modalShell(title, '选择这块积木在这一列使用的模型')
+    ;(only && only.length ? only : modelsOf(block)).forEach(function (name) {
+      var row = document.createElement('button')
+      row.className = 'pick-row'
+      row.textContent = name
+      row.onclick = function () { ui.mask.remove(); onPick(name) }
+      ui.card.appendChild(row)
+    })
+    var acts = document.createElement('div')
+    acts.className = 'bx-actions'
+    var cancel = document.createElement('button')
+    cancel.className = 'ghost small'
+    cancel.textContent = '取消'
+    cancel.onclick = function () { ui.mask.remove() }
+    acts.appendChild(cancel)
+    ui.card.appendChild(acts)
+  }
+
+  var openBlockDetails = function (block, cap, index) {
+    var entry = cap && index >= 0 ? (boardRoutes[cap] || [])[index] : null
+    var ui = modalShell(block ? block.name : 'DS 账号', block
+      ? blockLabel(block) + ' · ' + (block.enabled ? '启用中' : '已停用')
+      : '')
+    var rows = []
+    if (block) {
+      rows.push(['来源', blockLabel(block)])
+      rows.push(['能力', blockCaps(block)])
+      rows.push(['状态', block.enabled ? '启用' : '停用'])
+      if (block.baseUrl && !isDsBlock(block)) rows.push(['API 地址', block.baseUrl])
+      if (block.protocol) rows.push(['协议', block.protocol === 'anthropic' ? 'Anthropic Messages' : 'OpenAI'])
+      if (block.hasKey !== undefined) rows.push(['密钥', block.hasKey ? '已保存' : '未保存'])
+      if (block.balance !== undefined && block.balance !== null) {
+        var balVal = (typeof block.balance === 'object' && block.balance !== null) ? block.balance.balance : block.balance
+        var balNum = Number(balVal)
+        rows.push(['余额', '¥' + (Number.isFinite(balNum) ? balNum.toFixed(2) : String(balVal))])
+      }
+      if (entry) rows.push(['当前模型', modelOfEntry(entry) || '—'])
+      if (isDsBlock(block)) {
+        var pos = dsLaneIds().indexOf(blockKeyOf(block))
+        rows.push(['路线位置', pos >= 0 ? '第 ' + (pos + 1) + ' 位' : '不在路线中'])
+      } else if (!entry && dsLaneIds().indexOf(blockKeyOf(block)) >= 0) {
+        var vpos = dsLaneIds().indexOf(blockKeyOf(block))
+        rows.push(['DS 路线', '第 ' + (vpos + 1) + ' 位（语音服务）'])
+      } else if (entry) rows.push(['优先级', '第 ' + (index + 1) + ' 位（该列）'])
+    }
+    rows.forEach(function (pair) {
+      var row = document.createElement('div')
+      row.className = 'bx-row'
+      var k = document.createElement('span'); k.textContent = pair[0]
+      var v = document.createElement('span'); v.textContent = pair[1]
+      row.appendChild(k); row.appendChild(v)
+      ui.card.appendChild(row)
+    })
+
+    if (block && entry && cap === 'chat' && modelsOf(block).length > 1 && !isDsBlock(block)) {
+      var pickLabel = document.createElement('div')
+      pickLabel.className = 'bx-sub'
+      pickLabel.style.marginTop = '12px'
+      pickLabel.textContent = '切换模型'
+      ui.card.appendChild(pickLabel)
+      var wrap = document.createElement('div')
+      wrap.className = 'pick-wrap'
+      modelsOf(block).forEach(function (name) {
+        var chip = document.createElement('button')
+        chip.className = 'pick-chip' + (modelOfEntry(entry) === name ? ' on' : '')
+        chip.textContent = name
+        chip.onclick = function () {
+          if (modelOfEntry(entry) === name) return
+          var list = boardRoutes[cap]
+          var current = modelOfEntry(entry)
+          var occupied = null
+          for (var i = 0; i < list.length; i++) {
+            if (i !== index && list[i].id === entry.id && modelOfEntry(list[i]) === name) occupied = list[i]
+          }
+          if (occupied) {
+            if (!confirm('此模型被「' + (block.name || '同名积木') + ' · ' + name + '」占用，切换会与它替换。继续？')) return
+            occupied.model = current
+          }
+          entry.model = name
+          ui.mask.remove(); renderBoard(); saveBoard(); toast('模型已切换')
+        }
+        wrap.appendChild(chip)
+      })
+      ui.card.appendChild(wrap)
+    }
+
+    var acts = document.createElement('div')
+    acts.className = 'bx-actions'
+    if (block && isDsBlock(block)) {
+      // DS 账号不在这里删除账号本身（去「登录 DS 账号」页面），这里只负责路线
+      var out = document.createElement('button')
+      out.className = 'danger small'
+      out.textContent = '移出路线'
+      out.onclick = function () {
+        ui.mask.remove(); dsLaneRemove(blockKeyOf(block)); toast('已移出 DS 路线')
+      }
+      acts.appendChild(out)
+    } else if (block) {
+      var toggle = document.createElement('button')
+      toggle.className = 'ghost small'
+      toggle.textContent = block.enabled ? '停用' : '启用'
+      toggle.onclick = async function () {
+        try {
+          if (block.source === 'dsh') {
+            await api('/api/v1/dsh/accounts/' + encodeURIComponent(block.id), {
+              method: 'PATCH', body: JSON.stringify({ disabled: block.enabled }),
+            })
+          } else {
+            await api('/api/v1/upstreams/' + encodeURIComponent(block.id), {
+              method: 'PATCH', body: JSON.stringify({ enabled: !block.enabled }),
+            })
+          }
+          ui.mask.remove(); await loadUpAll(); toast('已保存')
+        } catch (e) { toast(e.message) }
+      }
+      acts.appendChild(toggle)
+      // DSH 账号与官方 API 都能查余额；第三方网关没有 /user/balance
+      if (block.source === 'dsh' || !isThirdPartyBlock(block)) {
+        var bal = document.createElement('button')
+        bal.className = 'ghost small'
+        bal.textContent = '刷新余额'
+        bal.onclick = async function () {
+          try {
+            if (block.source === 'dsh') {
+              await api('/api/v1/dsh/accounts/' + encodeURIComponent(block.id) + '/refresh', { method: 'POST', body: '{}' })
+            } else {
+              await api('/api/v1/upstreams/' + encodeURIComponent(block.id) + '/balance', { method: 'POST', body: '{}' })
+            }
+            ui.mask.remove(); await loadUpAll(); toast('已刷新')
+          } catch (e) { toast(e.message) }
+        }
+        acts.appendChild(bal)
+      }
+      if (dsLaneIds().indexOf(blockKeyOf(block)) >= 0) {
+        var laneOut = document.createElement('button')
+        laneOut.className = 'ghost small'
+        laneOut.textContent = '移出 DS 路线'
+        laneOut.onclick = function () {
+          ui.mask.remove(); dsLaneRemove(blockKeyOf(block)); toast('已移出 DS 路线')
+        }
+        acts.appendChild(laneOut)
+      }
+      var del = document.createElement('button')
+      del.className = 'danger small'
+      del.textContent = '删除'
+      del.onclick = async function () {
+        if (!confirm('删除「' + (block.name || '该来源') + '」？')) return
+        try {
+          if (block.source === 'dsh') await api('/api/v1/dsh/accounts/' + encodeURIComponent(block.id), { method: 'DELETE' })
+          else await api('/api/v1/upstreams/' + encodeURIComponent(block.id), { method: 'DELETE' })
+          ui.mask.remove(); await loadUpAll(); toast('已删除')
+        } catch (e) { toast(e.message) }
+      }
+      acts.appendChild(del)
+    }
+    var close = document.createElement('button')
+    close.className = 'ghost small'
+    close.textContent = '关闭'
+    close.onclick = function () { ui.mask.remove() }
+    acts.appendChild(close)
+    ui.card.appendChild(acts)
+  }
+
+  var saveBoard = function () {
+    if (boardSaveTimer) clearTimeout(boardSaveTimer)
+    boardSaveTimer = setTimeout(async function () {
+      boardSaveTimer = null
+      try {
+        var payload = {
+          routes: boardRoutes,
+        }
+        // 只有数组才代表「用户配置过路线」；null 保持后端未配置状态
+        if (Array.isArray(boardDsLane)) payload.dsLane = boardDsLane
+        await api('/api/v1/upstreams/routes', { method: 'PUT', body: JSON.stringify(payload) })
+        setText('boardMeta', '已保存 · ' + new Date().toLocaleTimeString())
+      } catch (e) { toast('保存失败：' + e.message); await loadUpAll() }
+    }, 300)
+  }
+
+  /**
+   * 放进某列。只有「文字聊天」列允许同一积木按不同模型多次放置；
+   * 其余三列一个积木只能出现一次，也没有模型维度。
+   */
+  var insertEntry = function (cap, key, model, index) {
+    var block = blockByKey(key)
+    if (!block) return false
+    var models = modelsOf(block)
+    var list = boardRoutes[cap] || []
+    var chat = cap === 'chat'
+    var effective = chat ? (model || (models[0] || '')) : ''
+    if (chat) {
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].id === key && modelOfEntry(list[i]) === effective) {
+          toast('这个模型已经在这一列了')
+          return false
+        }
+      }
+    } else if (list.some(function (e) { return e.id === key })) {
+      toast('每个积木在这一列只能放一次')
+      return false
+    }
+    var at = index === undefined || index === null ? list.length : Math.max(0, Math.min(index, list.length))
+    list.splice(at, 0, {
+      id: key,
+      model: chat && effective !== (models[0] || '') ? effective : '',
+    })
+    boardRoutes[cap] = list
+    renderBoard(); renderDsPanel(); saveBoard()
+    return true
+  }
+
+  var dropBlockInto = function (cap, key, index) {
+    var block = blockByKey(key)
+    if (!block) return
+    if (isDsBlock(block)) { toast('DS 账号在下方「DS 账号」里单独编排'); return }
+    if (!blockSupports(block, cap)) {
+      toast('第三方 API 只参与文字聊天，其它三列不支持')
+      return
+    }
+    var list = boardRoutes[cap] || []
+    var used = list.filter(function (e) { return e.id === key })
+    // 非聊天列：一个积木只能放一次
+    if (cap !== 'chat') {
+      if (used.length) { toast('每个积木在这一列只能放一次'); return }
+      insertEntry(cap, key, '', index)
+      return
+    }
+    var models = modelsOf(block)
+    // 第一次放置：直接放入默认模型
+    if (!used.length) {
+      insertEntry(cap, key, '', index)
+      return
+    }
+    // 只有一个模型：同列只能放一次
+    if (models.length <= 1) {
+      toast('这个积木只有一个模型，同一列只能放一次')
+      return
+    }
+    // 正好两个模型：第二次自动放第二个
+    if (models.length === 2) {
+      insertEntry(cap, key, models[1], index)
+      return
+    }
+    // 三个及以上：让用户挑一个还没用过的
+    var free = models.filter(function (m) {
+      return !used.some(function (e) { return modelOfEntry(e) === m })
+    })
+    if (!free.length) {
+      toast('这个积木的模型都放进来了')
+      return
+    }
+    openModelPicker(block, '选择要放入的模型', function (name) {
+      insertEntry(cap, key, name, index)
+    }, free)
+  }
+
+  /** 空槽右上角「+」：从可用来源里挑一个放进这一格 */
+  var openAddPicker = function (cap, rowIndex) {
+    var capLabel = (BOARD_CAPS.find(function (item) { return item.key === cap }) || {}).label || cap
+    var ui = modalShell('添加积木', '放入「' + capLabel + '」第 ' + (rowIndex + 1) + ' 行')
+    var available = boardBlocks.filter(function (b) {
+      if (!blockSupports(b, cap)) return false
+      // 非聊天列已经放过的积木不再列出，避免「点了才发现放不进去」
+      if (cap !== 'chat' && (boardRoutes[cap] || []).some(function (e) { return e.id === blockKeyOf(b) })) return false
+      return true
+    })
+    if (!available.length) {
+      var none = document.createElement('div')
+      none.className = 'bx-sub'
+      none.textContent = '没有可用于这一列来源'
+      ui.card.appendChild(none)
+    }
+    available.forEach(function (b) {
+      var row = document.createElement('button')
+      row.className = 'pick-row'
+      var title = document.createElement('b')
+      title.textContent = b.name
+      var meta = document.createElement('span')
+      meta.className = 'pick-meta'
+      var models = modelsOf(b)
+      meta.textContent = blockLabel(b) + (cap === 'chat' && models.length ? ' · ' + models.join(' / ') : '')
+      row.appendChild(title); row.appendChild(meta)
+      row.onclick = function () {
+        ui.mask.remove()
+        dropBlockInto(cap, blockKeyOf(b), rowIndex)
+      }
+      ui.card.appendChild(row)
+    })
+    var acts = document.createElement('div')
+    acts.className = 'bx-actions'
+    var cancel = document.createElement('button')
+    cancel.className = 'ghost small'
+    cancel.textContent = '取消'
+    cancel.onclick = function () { ui.mask.remove() }
+    acts.appendChild(cancel)
+    ui.card.appendChild(acts)
+  }
+
+  var removeAt = function (cap, index) {
+    var list = boardRoutes[cap] || []
+    if (index < 0 || index >= list.length) return
+    list.splice(index, 1)
+    boardRoutes[cap] = list
+    renderBoard(); renderDsPanel(); saveBoard()
+  }
+
+  var performDrop = function (cap, rowIndex, after, payload) {
+    if (!payload || !payload.key) return
+    if (isDsBlock(blockByKey(payload.key))) { toast('DS 账号在下方「DS 账号」里单独编排'); return }
+    var lane = boardRoutes[cap] || []
+    var target = Math.min(rowIndex + (after ? 1 : 0), lane.length)
+    // 列内重排
+    if (payload.from === cap && payload.index >= 0) {
+      var list = lane.slice()
+      var moved = list.splice(payload.index, 1)[0]
+      if (!moved) return
+      if (payload.index < target) target -= 1
+      list.splice(Math.max(0, Math.min(target, list.length)), 0, moved)
+      boardRoutes[cap] = list
+      renderBoard(); renderDsPanel(); saveBoard()
+      return
+    }
+    // 跨列移动
+    if (payload.from && payload.from !== cap && payload.index >= 0) {
+      var src = boardRoutes[payload.from] || []
+      var entry = src[payload.index]
+      if (!entry) return
+      var block = blockByKey(entry.id)
+      if (!block || !blockSupports(block, cap)) {
+        toast(block && isThirdPartyBlock(block) ? '第三方 API 只参与文字聊天' : '这个来源不支持该列')
+        return
+      }
+      // 非聊天列每个积木只能有一个实例；模型维度也只属于文字聊天
+      if (cap !== 'chat' && lane.some(function (e) { return e.id === entry.id })) {
+        toast('每个积木在这一列只能放一次')
+        return
+      }
+      var movedEntry = cap === 'chat' ? entry : { id: entry.id, model: '' }
+      src.splice(payload.index, 1)
+      boardRoutes[payload.from] = src
+      // 目标列里位于插入点之前的同 id 实例会被移除，索引要相应前移
+      var before = lane.slice(0, target).filter(function (e) { return e.id !== entry.id }).length
+      var dst = lane.filter(function (e) { return e.id !== entry.id })
+      dst.splice(Math.max(0, Math.min(before, dst.length)), 0, movedEntry)
+      boardRoutes[cap] = dst
+      renderBoard(); renderDsPanel(); saveBoard()
+      return
+    }
+    dropBlockInto(cap, payload.key, target)
+  }
+
+  var bindDrop = function (el, cap, rowIndex) {
+    var clear = function () { el.classList.remove('over-top', 'over-bottom') }
+    el.addEventListener('dragover', function (e) {
+      e.preventDefault(); e.stopPropagation()
+      var rect = el.getBoundingClientRect()
+      var after = e.clientY > rect.top + rect.height / 2
+      el.classList.toggle('over-top', !after)
+      el.classList.toggle('over-bottom', after)
+    })
+    el.addEventListener('dragleave', function (e) {
+      if (e.relatedTarget && el.contains(e.relatedTarget)) return
+      clear()
+    })
+    el.addEventListener('drop', function (e) {
+      e.preventDefault(); e.stopPropagation()
+      var after = el.classList.contains('over-bottom')
+      clear()
+      var payload = null
+      try { payload = JSON.parse(e.dataTransfer.getData('text/plain')) } catch (err) { return }
+      performDrop(cap, rowIndex, after, payload)
+    })
+  }
+
+  var renderBoard = function () {
+    renderBoardRails()
+    var lanes = $('boardLanes')
+    var pool = $('boardPool')
+    if (!lanes || !pool) return
+    lanes.innerHTML = ''
+    var maxLane = 0
+    BOARD_CAPS.forEach(function (cap) { maxLane = Math.max(maxLane, (boardRoutes[cap.key] || []).length) })
+    // 末尾永远留一行空槽，方便把积木追加到列尾
+    var totalRows = Math.max(maxLane, 1) + 1
+
+    for (var r = 0; r < totalRows; r++) {
+      BOARD_CAPS.forEach(function (cap) {
+        var lane = boardRoutes[cap.key] || []
+        var entry = lane[r]
+        var cell = document.createElement('div')
+        cell.className = 'cell'
+        cell.dataset.cap = cap.key
+        cell.dataset.row = String(r)
+        cell.dataset.label = cap.label
+        if (entry) {
+          var blk = blockByKey(entry.id)
+          if (blk) cell.appendChild(makeBoardBlock(blk, cap.key, r))
+        } else {
+          var slot = document.createElement('div')
+          slot.className = 'cell-slot'
+          var slotText = document.createElement('span')
+          slotText.textContent = '放入'
+          slot.appendChild(slotText)
+          var addBtn = document.createElement('button')
+          addBtn.className = 'slot-add'
+          addBtn.textContent = '+'
+          addBtn.title = '选择要放入的积木'
+          addBtn.onclick = function (e) { e.stopPropagation(); openAddPicker(cap.key, r) }
+          slot.appendChild(addBtn)
+          cell.appendChild(slot)
+        }
+        bindDrop(cell, cap.key, r)
+        lanes.appendChild(cell)
+      })
+    }
+
+    pool.innerHTML = ''
+    var available = boardBlocks.filter(function (b) { return !isDsBlock(b) })
+    available.forEach(function (b) {
+      var chip = document.createElement('div')
+      chip.className = 'pool-chip'
+      chip.draggable = true
+      chip.style.setProperty('--accent', blockAccent(b))
+      var n = document.createElement('div'); n.className = 'n'; n.textContent = b.name
+      var s2 = document.createElement('div'); s2.className = 's'; s2.textContent = blockLabel(b)
+      chip.appendChild(n); chip.appendChild(s2)
+      chip.addEventListener('dragstart', function (e) {
+        e.dataTransfer.setData('text/plain', JSON.stringify({ key: blockKeyOf(b), from: null, index: -1 }))
+        e.dataTransfer.effectAllowed = 'copy'
+        chip.style.opacity = '.5'
+      })
+      chip.addEventListener('dragend', function () { chip.style.opacity = '' })
+      chip.addEventListener('dblclick', function () { openBlockDetails(b, null, -1) })
+      pool.appendChild(chip)
+    })
+    if (!available.length) {
+      pool.innerHTML = '<div class="pool-empty">还没有来源<br />先登录 DSH 账号或添加 API</div>'
+    }
+    var poolBox = document.querySelector('.board-pool')
+    if (poolBox && !poolBox.dataset.bound) {
+      poolBox.dataset.bound = '1'
+      poolBox.addEventListener('dragover', function (e) { e.preventDefault(); pool.classList.add('over') })
+      poolBox.addEventListener('dragleave', function () { pool.classList.remove('over') })
+      poolBox.addEventListener('drop', function (e) {
+        e.preventDefault(); pool.classList.remove('over')
+        var payload = null
+        try { payload = JSON.parse(e.dataTransfer.getData('text/plain')) } catch (err) { return }
+        if (!payload) return
+        if (payload.dsItem) { dsLaneRemove(payload.dsItem); return }
+        if (!payload.from) return
+        removeAt(payload.from, payload.index)
+      })
+    }
+    var total = BOARD_CAPS.reduce(function (sum, cap) { return sum + (boardRoutes[cap.key] || []).length }, 0)
+    var dsCount = dsLaneIds().length
+    setText('boardMeta', boardBlocks.length + ' 个来源 · 四列 ' + total + ' 块' +
+      (dsCount ? ' · DS 路线 ' + dsCount + ' 块' : ''))
+    renderDsPanel()
+  }
+
+  var makeBoardBlock = function (block, cap, index) {
+    var entry = (boardRoutes[cap] || [])[index]
+    var el = document.createElement('div')
+    el.className = 'blk' + (block.enabled ? '' : ' off')
+    el.draggable = true
+    el.style.setProperty('--accent', blockAccent(block))
+    var title = document.createElement('div')
+    title.className = 'bt'
+    title.textContent = block.name
+    title.title = block.name
+    var sub = document.createElement('div')
+    sub.className = 'bs'
+    var model = cap === 'chat' && entry ? modelOfEntry(entry) : ''
+    var kind = blockLabel(block)
+    sub.textContent = model ? kind + ' · ' + model : kind
+    var dots = document.createElement('button')
+    dots.className = 'dots'
+    dots.textContent = '···'
+    dots.title = '查看详情 / 切换模型'
+    dots.onclick = function (e) { e.stopPropagation(); openBlockDetails(block, cap, index) }
+    el.appendChild(title); el.appendChild(sub); el.appendChild(dots)
+    el.addEventListener('dragstart', function (e) {
+      e.dataTransfer.setData('text/plain', JSON.stringify({ key: blockKeyOf(block), from: cap, index: index }))
+      e.dataTransfer.effectAllowed = 'move'
+      el.classList.add('dragging')
+    })
+    el.addEventListener('dragend', function () { el.classList.remove('dragging') })
+    return el
+  }
+
+  /* ---------------- DS 独立路线（DS 账号 + 语音服务） ---------------- */
+  var makeDsItem = function (block, index, laneKind) {
+    var el = document.createElement('div')
+    el.className = 'lane-node' + (block.enabled ? '' : ' off')
+    el.draggable = true
+    el.style.setProperty('--accent', blockAccent(block))
+    var name = document.createElement('b')
+    name.textContent = block.name
+    name.title = block.name
+    var meta = document.createElement('span')
+    meta.textContent = dsNodeMeta(block)
+    el.appendChild(name); el.appendChild(meta)
+    var dots = document.createElement('button')
+    dots.className = 'dots'
+    dots.textContent = '···'
+    dots.title = '查看详情'
+    dots.onclick = function (e) { e.stopPropagation(); openBlockDetails(block, null, -1) }
+    el.appendChild(dots)
+    var kill = document.createElement('button')
+    kill.className = 'lane-x'
+    kill.textContent = 'x'
+    kill.title = '从路线中移除'
+    kill.onclick = function (e) { e.stopPropagation(); dsLaneRemove(blockKeyOf(block)) }
+    el.appendChild(kill)
+    el.addEventListener('dragstart', function (e) {
+      e.dataTransfer.setData('text/plain', JSON.stringify({ dsItem: blockKeyOf(block), from: 'ds', index: index, laneKind: laneKind }))
+      e.dataTransfer.effectAllowed = 'move'
+      el.classList.add('dragging')
+    })
+    el.addEventListener('dragend', function () { el.classList.remove('dragging') })
+    return el
+  }
+
+  /** 末尾空槽：虚线 + 放入提示 + 右上角「+」 */
+  var makeDsSlot = function (index, kind) {
+    var slot = document.createElement('div')
+    slot.className = 'lane-slot'
+    var text = document.createElement('span')
+    text.textContent = index ? '放入' : (kind === 'ds' ? '拖入 DS 账号' : '拖入语音服务')
+    slot.appendChild(text)
+    var add = document.createElement('button')
+    add.className = 'slot-add'
+    add.textContent = '+'
+    add.title = '选择要放入的积木'
+    add.onclick = function (e) {
+      e.stopPropagation()
+      openDsPicker(index, kind)
+    }
+    slot.appendChild(add)
+    return slot
+  }
+
+  /** 空槽「+」：DS 账号与语音服务来源任选 */
+  var openDsPicker = function (index, kind) {
+    var ui = modalShell('添加积木', '放进「' + (kind === 'ds' ? 'DS 账号' : '语音服务') + '」第 ' + (index + 1) + ' 位')
+    var ids = dsLaneIds()
+    var groups = kind === 'ds'
+      ? [{ title: 'DS 账号', list: dsAllBlocks(), tag: 'DeepSeek-Chat' }]
+      : [{ title: '语音服务', list: dsVoiceBlocks(), tag: '语音服务' }]
+    var any = false
+    groups.forEach(function (group) {
+      var usable = group.list.filter(function (b) { return ids.indexOf(blockKeyOf(b)) < 0 })
+      if (!usable.length) return
+      any = true
+      var head = document.createElement('div')
+      head.className = 'bx-sub'
+      head.style.marginTop = '10px'
+      head.textContent = group.title
+      ui.card.appendChild(head)
+      usable.forEach(function (b) {
+        var row = document.createElement('button')
+        row.className = 'pick-row'
+        var title = document.createElement('b')
+        title.textContent = b.name
+        var meta = document.createElement('span')
+        meta.className = 'pick-meta'
+        meta.textContent = blockLabel(b) + ' · ' + group.tag
+        row.appendChild(title); row.appendChild(meta)
+        row.onclick = function () {
+          ui.mask.remove()
+          dsLaneInsert(blockKeyOf(b), index, kind)
+        }
+        ui.card.appendChild(row)
+      })
+    })
+    if (!any) {
+      var none = document.createElement('div')
+      none.className = 'bx-sub'
+      none.textContent = '没有还可以加入的积木：先登录 DS 账号，或在「官方 API」添加来源'
+      ui.card.appendChild(none)
+    }
+    var acts = document.createElement('div')
+    acts.className = 'bx-actions'
+    var cancel = document.createElement('button')
+    cancel.className = 'ghost small'
+    cancel.textContent = '取消'
+    cancel.onclick = function () { ui.mask.remove() }
+    acts.appendChild(cancel)
+    ui.card.appendChild(acts)
+  }
+
+  var trackClear = function (track) {
+    track.classList.remove('over')
+    Array.prototype.forEach.call(track.querySelectorAll('.over-top, .over-bottom, .over'), function (el) {
+      el.classList.remove('over-top', 'over-bottom', 'over')
+    })
+  }
+
+  var trackHint = function (track, y, selector) {
+    var items = track.querySelectorAll(selector)
+    if (!items.length) { track.classList.add('over'); return }
+    var target = null
+    var after = true
+    for (var i = 0; i < items.length; i++) {
+      var rect = items[i].getBoundingClientRect()
+      if (y < rect.top + rect.height / 2) { target = items[i]; after = false; break }
+    }
+    if (!target) target = items[items.length - 1]
+    target.classList.add(after ? 'over-bottom' : 'over-top')
+  }
+
+  var dropIndexAt = function (track, y, selector) {
+    var items = track.querySelectorAll(selector)
+    for (var i = 0; i < items.length; i++) {
+      var rect = items[i].getBoundingClientRect()
+      if (y < rect.top + rect.height / 2) return i
+    }
+    return items.length
+  }
+
+  var bindDsTrack = function (track, kind) {
+    if (track.dataset.bound) return
+    track.dataset.bound = '1'
+    track.addEventListener('dragover', function (e) {
+      e.preventDefault(); e.stopPropagation()
+      trackClear(track)
+      trackHint(track, e.clientY, '.lane-node')
+    })
+    track.addEventListener('dragleave', function (e) {
+      if (e.relatedTarget && track.contains(e.relatedTarget)) return
+      trackClear(track)
+    })
+    track.addEventListener('drop', function (e) {
+      e.preventDefault(); e.stopPropagation()
+      var at = dropIndexAt(track, e.clientY, '.lane-node')
+      trackClear(track)
+      var payload = null
+      try { payload = JSON.parse(e.dataTransfer.getData('text/plain')) } catch (err) { return }
+      if (!payload) return
+      // 四列的积木不在这里接
+      if (!payload.dsItem) { toast(kind === 'ds' ? '这一列只放 DS 账号' : '这一列只放语音服务来源'); return }
+      if (payload.from === 'ds') {
+        if (payload.laneKind && payload.laneKind !== kind) {
+          toast('不能把积木拖到另一列，请先移除再从右侧拖入')
+          return
+        }
+        dsLaneReorder(payload.dsItem, at, kind)
+      } else {
+        dsLaneInsert(payload.dsItem, at, kind)
+      }
+    })
+  }
+
+  var bindDsPools = function (pools) {
+    pools.forEach(function (pool) {
+      if (!pool || pool.dataset.bound) return
+      pool.dataset.bound = '1'
+      pool.addEventListener('dragover', function (e) { e.preventDefault(); pool.classList.add('over') })
+      pool.addEventListener('dragleave', function (e) {
+        if (e.relatedTarget && pool.contains(e.relatedTarget)) return
+        pool.classList.remove('over')
+      })
+      pool.addEventListener('drop', function (e) {
+        e.preventDefault(); pool.classList.remove('over')
+        var payload = null
+        try { payload = JSON.parse(e.dataTransfer.getData('text/plain')) } catch (err) { return }
+        if (payload && payload.dsItem) dsLaneRemove(payload.dsItem)
+      })
+    })
+  }
+
+  var makeLaneChip = function (block, meta) {
+    var chip = document.createElement('div')
+    chip.className = 'pool-chip'
+    chip.draggable = true
+    chip.style.setProperty('--accent', blockAccent(block))
+    var n = document.createElement('div'); n.className = 'n'; n.textContent = block.name
+    var s2 = document.createElement('div'); s2.className = 's'; s2.textContent = meta
+    chip.appendChild(n); chip.appendChild(s2)
+    chip.addEventListener('dragstart', function (e) {
+      e.dataTransfer.setData('text/plain', JSON.stringify({ dsItem: blockKeyOf(block) }))
+      e.dataTransfer.effectAllowed = 'copy'
+      chip.style.opacity = '.5'
+    })
+    chip.addEventListener('dragend', function () { chip.style.opacity = '' })
+    chip.addEventListener('dblclick', function () { openBlockDetails(block, null, -1) })
+    return chip
+  }
+
+  var renderDsPanel = function () {
+    var accountTrack = $('dsTrack')
+    var voiceTrack = $('dsVoiceTrack')
+    if (!accountTrack) return
+    var accountIds = dsAccountIds()
+    var voiceIds = dsVoiceIds()
+    var ids = dsLaneIds()
+
+    accountTrack.innerHTML = ''
+    accountIds.map(blockByKey).filter(Boolean).forEach(function (b, i) {
+      accountTrack.appendChild(makeDsItem(b, i, 'ds'))
+    })
+    accountTrack.appendChild(makeDsSlot(accountIds.length, 'ds'))
+
+    if (voiceTrack) {
+      voiceTrack.innerHTML = ''
+      voiceIds.map(blockByKey).filter(Boolean).forEach(function (b, i) {
+        voiceTrack.appendChild(makeDsItem(b, i, 'voice'))
+      })
+      voiceTrack.appendChild(makeDsSlot(voiceIds.length, 'voice'))
+    }
+
+    var pool = $('dsPool')
+    if (pool) {
+      pool.innerHTML = ''
+      var accounts = dsAllBlocks()
+      accounts.forEach(function (b) {
+        var placed = ids.indexOf(blockKeyOf(b)) >= 0
+        pool.appendChild(makeLaneChip(b, placed ? '已在路线' : 'DS 账号'))
+      })
+      if (!accounts.length) pool.innerHTML = '<div class="pool-empty">还没有登录 DS 账号</div>'
+    }
+    var voice = $('dsVoicePool')
+    if (voice) {
+      voice.innerHTML = ''
+      var sources = dsVoiceBlocks()
+      sources.forEach(function (b) {
+        var placed = ids.indexOf(blockKeyOf(b)) >= 0
+        voice.appendChild(makeLaneChip(b, placed ? '已在路线 · ' + blockLabel(b) : '语音服务 · ' + blockLabel(b)))
+      })
+      if (!sources.length) voice.innerHTML = '<div class="pool-empty">先添加官方 API 或 DSH 账号</div>'
+    }
+    setText('dsMeta', ids.length
+      ? [
+        accountIds.length ? accountIds.length + ' 个 DS 账号' : '',
+        voiceIds.length ? voiceIds.length + ' 个语音来源' : '',
+      ].filter(Boolean).join(' · ')
+      : '未启用')
+    bindDsTrack(accountTrack, 'ds')
+    if (voiceTrack) bindDsTrack(voiceTrack, 'voice')
+    // 拖到整个候选区（含分组间隙）都算移除
+    bindDsPools([document.querySelector('.lane-pool')])
+  }
+
+  /* ---------------- 连通性检测 ---------------- */
+  var probeResults = {}
+  var probeRunning = new Set()
+  var probeBusy = false
+  var probeIdOf = function (b) { return b.source === 'dsh' ? 'dsh:' + b.id : b.id }
+
+  var renderProbe = function () {
+    var box = $('probeList')
+    if (!box) return
+    box.innerHTML = ''
+    if (!boardBlocks.length) {
+      box.innerHTML = '<div class="empty">还没有来源，先登录账号或添加 API</div>'
+      setText('probeMeta', '0 个来源')
+      return
+    }
+    boardBlocks.forEach(function (b) {
+      var id = probeIdOf(b)
+      var result = probeResults[id]
+      var running = probeRunning.has(id)
+      var row = document.createElement('div')
+      row.className = 'probe-row'
+      var dot = document.createElement('span')
+      dot.className = 'probe-dot'
+      dot.dataset.state = running ? 'running' : (result ? (result.ok ? (result.warning ? 'warn' : 'ok') : 'fail') : 'idle')
+      var main = document.createElement('div')
+      main.className = 'probe-main'
+      var name = document.createElement('b')
+      name.textContent = b.name
+      var sub = document.createElement('span')
+      sub.textContent = (b.kind === 'dsweb' ? 'DS 账号' : b.source === 'dsh' ? 'DSH 账号' : isThirdPartyBlock(b) ? '第三方 API' : '官方 API') +
+        (b.enabled ? '' : ' · 已停用')
+      main.appendChild(name); main.appendChild(sub)
+      var text = document.createElement('span')
+      text.className = 'probe-result'
+      if (running) {
+        text.textContent = '检测中…'
+      } else if (result) {
+        text.textContent = (result.ok ? (result.hint || '正常') : (result.error || '失败')) + ' · ' + result.ms + 'ms'
+        text.title = result.hint || result.error || ''
+      } else {
+        text.textContent = '未检测'
+      }
+      var btn = document.createElement('button')
+      btn.className = 'ghost small'
+      btn.textContent = '检测'
+      btn.disabled = probeBusy || running
+      btn.onclick = async function () {
+        probeRunning.add(id)
+        renderProbe()
+        try {
+          var r = await api('/api/v1/upstreams/probe', { method: 'POST', body: JSON.stringify({ id: id }) })
+          probeResults[id] = r.result
+        } catch (e) {
+          probeResults[id] = { ok: false, error: e.message, ms: 0 }
+        } finally {
+          probeRunning.delete(id)
+          renderProbe()
+        }
+      }
+      row.appendChild(dot); row.appendChild(main); row.appendChild(text); row.appendChild(btn)
+      box.appendChild(row)
+    })
+    var done = Object.keys(probeResults).length
+    var failed = Object.keys(probeResults).filter(function (k) { return !probeResults[k].ok }).length
+    setText('probeMeta', done ? (done + '/' + boardBlocks.length + ' 已检测 · ' + failed + ' 个异常') : (boardBlocks.length + ' 个来源'))
+    if ($('probeAll')) $('probeAll').disabled = probeBusy
+  }
+
+  var probeAll = async function () {
+    if (probeBusy) return
+    probeBusy = true
+    probeRunning = new Set(boardBlocks.map(probeIdOf))
+    renderProbe()
+    try {
+      var r = await api('/api/v1/upstreams/probe-all', { method: 'POST', body: '{}' })
+      ;(r.results || []).forEach(function (item) { probeResults[item.id] = item })
+      probeRunning = new Set()
+      toast('检测完成：' + (r.ok || 0) + ' 个正常 / ' + (r.failed || 0) + ' 个异常')
+    } catch (e) { toast('检测失败：' + e.message) } finally {
+      probeBusy = false
+      probeRunning = new Set()
+      renderProbe()
+    }
+  }
+
+  var loadUpAll = async function () {
+    if (!state || !state.user.isAdmin) {
+      setText('boardMeta', '仅管理员可编排来源')
+      return
+    }
+    try {
+      var r = await api('/api/v1/upstreams/all')
+      boardBlocks = r.upstreams || []
+      var rr = await api('/api/v1/upstreams/routes')
+      boardRoutes = Object.assign({ chat: [], files: [], search: [], speech: [] }, rr.routes || {})
+      boardDsLane = Array.isArray(rr.dsLane) ? rr.dsLane.map(function (e) { return e.id }) : null
+      // 过期路线清理：四列里的 DS 网页条目、路线里已不存在的来源都丢掉
+      var known = {}
+      for (var bi = 0; bi < boardBlocks.length; bi++) known[blockKeyOf(boardBlocks[bi])] = true
+      var migrated = false
+      BOARD_CAPS.forEach(function (cap) {
+        var before = (boardRoutes[cap.key] || []).length
+        boardRoutes[cap.key] = (boardRoutes[cap.key] || []).filter(function (e) {
+          return e.id !== 'dsweb' && !String(e.id).startsWith('dsweb_')
+        })
+        if (boardRoutes[cap.key].length !== before) migrated = true
+      })
+      if (Array.isArray(boardDsLane)) {
+        var kept = boardDsLane.filter(function (id) { return known[id] })
+        if (kept.length !== boardDsLane.length) {
+          boardDsLane = kept
+          migrated = true
+        }
+      }
+      if (migrated) saveBoard()
+      renderBoard()
+      renderProbe()
+    } catch (e) {
+      setText('boardMeta', '加载失败：' + e.message)
+    }
+  }
+
+
 
   var renderDsh = function () {
     var list = $('dshList')
     if (!list) return
     list.innerHTML = ''
     if (!state.dshAccounts.length) {
-      list.innerHTML = '<div class="empty">还没有绑定 DSH 账号。上游没有 Key 时，代理会自动使用默认账号。</div>'
+      list.innerHTML = '<div class="empty">还没有绑定 DSH 账号。上游没有 Key 时，代理会自动使用默认账号</div>'
       return
     }
     state.dshAccounts.forEach(function (a) {
@@ -2613,10 +3854,14 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       name.className = 'name'
       var balance = ''
       if (a.profile && a.profile.balance && a.profile.balance.length) {
-        balance = ' · ¥' + a.profile.balance.map(function (w) { return w.balance }).join(' / ')
+        balance = ' · ¥' + a.profile.balance.map(function (w) {
+          var n = Number(w && w.balance)
+          return Number.isFinite(n) ? n.toFixed(2) : String((w && w.balance) || '')
+        }).join(' / ')
       }
       name.innerHTML = esc(a.name) + (a.isDefault ? ' <span class="pill">默认</span>' : '') +
-        (a.status === 'ok' ? ' <span class="pill ok">正常</span>' : ' <span class="pill bad">异常</span>')
+        (a.status === 'ok' ? ' <span class="pill ok">正常</span>' : ' <span class="pill bad">异常</span>') +
+        (a.disabled ? ' <span class="pill bad">已停用</span>' : '')
       var meta = document.createElement('span')
       meta.className = 'meta'
       meta.textContent = (a.profile && a.profile.email ? a.profile.email : '') + balance
@@ -2653,6 +3898,30 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       row.appendChild(del)
       list.appendChild(row)
     })
+  }
+
+  var loadDshBalance = async function () {
+    try {
+      var r = await api('/api/v1/dsh/refresh-settings')
+      var cfg = r.settings || {}
+      if ($('dshBalEnabled')) $('dshBalEnabled').checked = Boolean(cfg.enabled)
+      if ($('dshBalAfter')) $('dshBalAfter').checked = Boolean(cfg.afterCall)
+      if ($('dshBalSec')) $('dshBalSec').value = Number(cfg.intervalSec) || 5
+      setText('dshBalHint', cfg.enabled ? '已开启，每 ' + (Number(cfg.intervalSec) >= 60 ? Math.round(cfg.intervalSec / 60) + ' 分钟' : cfg.intervalSec + ' 秒') + '刷新一次' : '未开启定时刷新')
+    } catch (e) { setText('dshBalHint', e.message) }
+  }
+
+  var loadUpBalance = async function () {
+    try {
+      var r = await api('/api/v1/upstreams/refresh-settings')
+      var cfg = r.settings || {}
+      if ($('upBalEnabled')) $('upBalEnabled').checked = Boolean(cfg.enabled)
+      if ($('upBalAfter')) $('upBalAfter').checked = Boolean(cfg.afterCall)
+      if ($('upBalSec')) $('upBalSec').value = Number(cfg.intervalSec) || 5
+      setText('upBalHint', cfg.enabled
+        ? '已开启，每 ' + (Number(cfg.intervalSec) >= 60 ? Math.round(cfg.intervalSec / 60) + ' 分钟' : cfg.intervalSec + ' 秒') + '刷新一次'
+        : '未开启定时刷新')
+    } catch (e) { setText('upBalHint', e.message) }
   }
 
   var renderTokens = function () {
@@ -2713,9 +3982,9 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       if (usable) {
         var rename = document.createElement('button')
         rename.className = 'ghost small'
-        rename.textContent = '改名'
+        rename.textContent = '重命名'
         rename.onclick = async function () {
-          var next = prompt('新的备注名（留空取消）', t.name || t.device || '')
+          var next = prompt('新的名称（留空取消）', t.name || t.device || '')
           if (next === null) return
           next = next.trim()
           if (!next) return
@@ -2725,7 +3994,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
               body: JSON.stringify({ name: next }),
             })
             await load()
-            toast('已改名')
+            toast('重命名成功')
           } catch (err) { toast(err.message) }
         }
         actions.appendChild(rename)
@@ -2745,12 +4014,13 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         actions.appendChild(toggle)
         var revoke = document.createElement('button')
         revoke.className = 'danger small'
-        revoke.textContent = '吊销'
+        revoke.textContent = '删除'
+        revoke.title = '删除即吊销，令牌立即失效'
         revoke.onclick = async function () {
-          if (!confirm('吊销后该令牌立即失效且不可恢复。确定？')) return
+          if (!confirm('删除这个令牌？删除后立即失效且不可恢复')) return
           try {
             await api('/web/tokens/' + encodeURIComponent(t.id), { method: 'DELETE' })
-            await load(); toast('已吊销')
+            await load(); toast('已删除')
           } catch (e) { toast(e.message) }
         }
         actions.appendChild(revoke)
@@ -2772,55 +4042,6 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     })
   }
 
-  var renderUsers = function () {
-    if (!state.user.isAdmin) return
-    var list = $('userList')
-    list.innerHTML = ''
-    state.users.forEach(function (u) {
-      var row = document.createElement('div')
-      row.className = 'item'
-      var name = document.createElement('span')
-      name.className = 'name'
-      name.innerHTML = esc(u.username) + (u.is_admin ? ' <span class="pill">管理员</span>' : '') + (u.disabled ? ' <span class="pill bad">停用</span>' : '')
-      var meta = document.createElement('span')
-      meta.className = 'meta'
-      meta.textContent = '创建于 ' + dateText(u.created_at)
-      row.appendChild(name); row.appendChild(meta)
-      if (u.id !== state.user.id) {
-        var toggle = document.createElement('button')
-        toggle.className = 'ghost small'
-        toggle.textContent = u.disabled ? '启用' : '停用'
-        toggle.onclick = async function () {
-          await api('/api/v1/users/' + encodeURIComponent(u.id), { method: 'PATCH', body: JSON.stringify({ disabled: !u.disabled }) })
-          await load(); toast('已更新')
-        }
-        row.appendChild(toggle)
-        var reset = document.createElement('button')
-        reset.className = 'ghost small'
-        reset.textContent = '重置密码'
-        reset.onclick = async function () {
-          var pw = prompt('输入 ' + u.username + ' 的新密码（至少 8 位）')
-          if (!pw) return
-          try {
-            await api('/api/v1/users/' + encodeURIComponent(u.id), { method: 'PATCH', body: JSON.stringify({ password: pw }) })
-            toast('已重置，该账号所有令牌已失效')
-          } catch (e) { toast(e.message) }
-        }
-        row.appendChild(reset)
-        var del = document.createElement('button')
-        del.className = 'danger small'
-        del.textContent = '删除'
-        del.onclick = async function () {
-          if (!confirm('删除账号 ' + u.username + ' 及其全部数据？')) return
-          await api('/api/v1/users/' + encodeURIComponent(u.id), { method: 'DELETE' })
-          await load(); toast('已删除')
-        }
-        row.appendChild(del)
-      }
-      list.appendChild(row)
-    })
-  }
-
   var OPS = [
     { id: 'optimize', name: '优化查询计划', desc: '刷新 SQLite 统计信息', done: '已优化' },
     { id: 'checkpoint', name: '合并 WAL', desc: '把预写日志合并回主库', done: 'WAL 已合并' },
@@ -2837,7 +4058,6 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   var czPresets = []
   var czJob = ''
   var czTimer = null
-  var czLogSeen = 0
   var czPlanTimer = null
 
   var scheduleCzPlan = function () {
@@ -2845,16 +4065,12 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     czPlanTimer = setTimeout(function () { czPlanTimer = null; void loadCzPlan() }, 400)
   }
 
-  var czLogLine = function (text, cls) {
-    var box = $('czLog')
-    if (!box) return
-    if (box.querySelector('.empty')) box.innerHTML = ''
-    var line = document.createElement('div')
-    line.className = 'ln' + (cls ? ' ' + cls : '')
-    line.textContent = clock(Date.now()) + '  ' + text
-    box.appendChild(line)
-    while (box.childNodes.length > 200) box.removeChild(box.firstChild)
-    box.scrollTop = box.scrollHeight
+  var czNote = function (text) {
+    var box = $('czResult')
+    if (box) {
+      box.classList.remove('empty')
+      box.textContent = text
+    }
   }
 
   var czOptions = function () {
@@ -2951,16 +4167,16 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       if ($('czStart')) $('czStart').disabled = !usable || !data.stats.candidates
       if ($('czHint')) {
         $('czHint').textContent = usable
-          ? '压缩前会把受影响的附件备份到 data/backups/attachments-*（硬链接，不占额外空间）。只处理图片，文档与压缩包跳过。'
-          : '没有找到 ffmpeg：装一个并确保在 PATH，或设置 RELAY_FFMPEG 指向 ffmpeg 可执行文件。'
+          ? '压缩前会把原图硬链接备份到 data/backups/attachments-*，可随时恢复且不额外占用空间（只处理图片）'
+          : '没有找到 ffmpeg：装一个并确保在 PATH，或设置 RELAY_FFMPEG 指向 ffmpeg 可执行文件'
       }
-      czLogLine('方案：' + data.options.label + ' · 速度 ' + (czSpeeds.find(function (x) { return x.key === data.options.speed }) || {}).label + ' · 最长边 ' + data.options.maxDim +
-        ' · 质量 ' + data.options.quality + ' · ' + data.options.format.toUpperCase() +
-        ' · 候选 ' + data.stats.candidates + ' 张 / ' + bytes(data.stats.candidateBytes) +
-        '，预计释放 ' + bytes(data.estimate.savedBytes))
+      setText('czPlanMeta', data.options.maxDim + ' px · 质量 ' + data.options.quality + ' · ' + data.options.format.toUpperCase() + ' · 候选 ' + data.stats.candidates + ' 张')
+      czNote('方案「' + data.options.label + '」· 速度 ' + (czSpeeds.find(function (x) { return x.key === data.options.speed }) || {}).label +
+        ' · 最长边 ' + data.options.maxDim + ' · 质量 ' + data.options.quality + ' · ' + data.options.format.toUpperCase() +
+        ' · 候选 ' + data.stats.candidates + ' 张（' + bytes(data.stats.candidateBytes) + '），预计释放 ' + bytes(data.estimate.savedBytes))
     } catch (e) {
       setText('czMeta', '读取失败')
-      czLogLine('读取方案失败：' + e.message, 'warn')
+      czNote('读取方案失败：' + e.message)
     }
   }
 
@@ -2978,42 +4194,33 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           '处理 ' + job.done + '/' + job.total +
           ' · 已释放 ' + bytes(job.savedBytes) +
           ' · 跳过 ' + job.skipped + ' · 失败 ' + job.failed)
-        var log = job.log || []
-        for (var i = czLogSeen; i < log.length; i += 1) {
-          var line = log[i]
-          var cls = /失败|错误/.test(line.text) ? 'warn' : (/完成|备份完成/.test(line.text) ? 'ok' : '')
-          czLogLine(line.text, cls)
-        }
-        czLogSeen = log.length
         if (job.status === 'running') { czPoll(); return }
         czJob = ''
         if ($('czCancel')) $('czCancel').classList.add('hidden')
         if (job.status === 'done') {
           toast('压缩完成：释放 ' + bytes(job.savedBytes))
-          czLogLine('任务完成，附件目录与备份已更新', 'ok')
+          czNote('完成 · 压缩 ' + job.total + ' 张，释放 ' + bytes(job.savedBytes) + '，跳过 ' + job.skipped + '，失败 ' + job.failed)
         } else if (job.status === 'cancelled') {
-          czLogLine('任务已取消', 'warn')
+          czNote('任务已取消')
         } else {
-          czLogLine('任务失败：' + (job.error || '未知错误'), 'warn')
+          czNote('任务失败：' + (job.error || '未知错误'))
         }
-        czLogSeen = 0
         void loadCzPlan()
         void loadStorage()
       } catch (e) {
         czJob = ''
-        czLogLine('查询进度失败：' + e.message, 'warn')
+        czNote('查询进度失败：' + e.message)
       }
     }, 700)
   }
 
   var startCz = async function () {
-    if (!czPresets.length) { toast('先读取方案'); return }
+    if (!czPresets.length) { toast('方案还在读取，请稍候'); return }
     var opts = czOptions()
-    if (!confirm('按当前方案压缩附件？压缩前会先备份受影响的附件；压缩不可逆，可从备份目录手动恢复。')) return
+    if (!confirm('按当前方案压缩附件？压缩前会先备份原图，压缩不可逆但可从备份目录恢复')) return
     try {
       var r = await api('/api/v1/files/compress', { method: 'POST', body: JSON.stringify({ options: opts }) })
       czJob = r.job.id
-      czLogSeen = 0
       if ($('czCancel')) $('czCancel').classList.remove('hidden')
       if ($('czProgressWrap')) $('czProgressWrap').classList.remove('hidden')
       setText('czProgressPct', '0%')
@@ -3065,8 +4272,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     if (!danger) return
     danger.innerHTML = ''
     ;[
-      { name: '清空回收站', desc: '删除回收站里的全部会话，立即释放空间，不可恢复。', act: function () { $('clearTrashBtn').click() } },
-      { name: '清空全部历史', desc: '删除所有会话与附件。点击后弹窗输入 CLEAR ALL 确认。', act: function () { $('clearChatsBtn').click() } },
+      { name: '清空回收站', desc: '删除回收站里的全部会话，立即释放空间，不可恢复', act: function () { $('clearTrashBtn').click() } },
+      { name: '清空全部历史', desc: '删除所有会话与附件。点击后弹窗输入 CLEAR ALL 确认', act: function () { $('clearChatsBtn').click() } },
     ].forEach(function (d) {
       var card = document.createElement('div')
       card.className = 'maint-item danger'
@@ -3140,7 +4347,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       renderStorageLegend(parts)
       var bits = [
         c.sessions + ' 条会话',
-        a.physicalFiles + ' 个附件（去重）',
+        a.physicalFiles + ' 个附件',
         '回收站 ' + (c.trashSessions || 0) + ' 条',
       ]
       if (s.tmp && s.tmp.bytes) bits.push('临时残留 ' + s.tmp.files + ' 个')
@@ -3164,81 +4371,127 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     return Math.floor(d / 30) + ' 个月前'
   }
 
+  var bkTab = 'manual'
+  var bkData = null
+
+  var renderBackupList = function () {
+    var box = $('backupList')
+    if (!box || !bkData) return
+    var list = (bkData.backups || []).filter(function (b) { return bkTab === 'manual' ? b.manual : !b.manual })
+    box.innerHTML = ''
+    if (!list.length) {
+      box.innerHTML = '<div class="empty">' + (bkTab === 'manual'
+        ? '还没有手动备份。点右上角「立即手动备份」创建一份'
+        : '还没有自动备份。开启自动备份后会按间隔生成') + '</div>'
+      return
+    }
+    list.forEach(function (b) {
+      var row = document.createElement('div')
+      row.className = 'item bk-item'
+      var info = document.createElement('div')
+      info.className = 'grow'
+      var name = document.createElement('div')
+      name.className = 'name'
+      name.textContent = b.label || ('快照 · ' + new Date(b.createdAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }))
+      var meta = document.createElement('div')
+      meta.className = 'meta'
+      meta.textContent = [ago(b.createdAt), bytes(b.size)].join(' · ')
+      info.appendChild(name)
+      info.appendChild(meta)
+      var badge = document.createElement('span')
+      badge.className = 'pill' + (b.manual ? ' ok' : '')
+      badge.textContent = b.manual ? '手动' : '自动'
+      var result = document.createElement('span')
+      result.className = 'meta'
+      result.style.minWidth = '46px'
+      var verify = document.createElement('button')
+      verify.className = 'ghost small'
+      verify.textContent = '校验'
+      verify.onclick = async function () {
+        verify.disabled = true
+        result.textContent = '…'
+        try {
+          var r = await api('/api/v1/backups/' + encodeURIComponent(b.name) + '/verify', { method: 'POST' })
+          result.textContent = r.ok ? '完整' : '损坏'
+          result.style.color = r.ok ? 'var(--ok)' : 'var(--danger)'
+        } catch (e) { result.textContent = '失败' } finally { verify.disabled = false }
+      }
+      var rename = document.createElement('button')
+      rename.className = 'ghost small'
+      rename.textContent = '重命名'
+      rename.onclick = async function () {
+        var next = prompt('新的备份名称（留空恢复默认）', b.label || '')
+        if (next === null) return
+        try {
+          await api('/api/v1/backups/' + encodeURIComponent(b.name), { method: 'PATCH', body: JSON.stringify({ label: next }) })
+          await loadBackups(); toast('重命名成功')
+        } catch (e) { toast(e.message) }
+      }
+      var restore = document.createElement('button')
+      restore.className = 'ghost small'
+      restore.textContent = '恢复'
+      restore.onclick = async function () {
+        if (!confirm('用这份备份覆盖当前数据？恢复期间服务会中断几秒并在完成后自动重启')) return
+        try {
+          await api('/api/v1/backups/' + encodeURIComponent(b.name) + '/restore', { method: 'POST', body: '{}' })
+          toast('正在恢复，服务即将重启…')
+          var waited = 0
+          var timer = setInterval(function () {
+            waited += 2000
+            fetch('/api/v1/relay/info', { credentials: 'same-origin' }).then(function (res) {
+              if (res.ok) { clearInterval(timer); location.reload() }
+            }).catch(function () {})
+            if (waited > 120000) clearInterval(timer)
+          }, 2000)
+        } catch (e) { toast(e.message) }
+      }
+      var download = document.createElement('button')
+      download.className = 'ghost small'
+      download.textContent = '下载'
+      download.onclick = function () { window.location.href = '/api/v1/backups/' + encodeURIComponent(b.name) + '/download' }
+      var del = document.createElement('button')
+      del.className = 'danger small'
+      del.textContent = '删除'
+      del.onclick = async function () {
+        if (!confirm('删除这份备份？只删快照，不影响当前数据')) return
+        await api('/api/v1/backups/' + encodeURIComponent(b.name), { method: 'DELETE' })
+        await loadBackups(); toast('已删除')
+      }
+      row.appendChild(info)
+      row.appendChild(badge)
+      row.appendChild(result)
+      row.appendChild(verify)
+      row.appendChild(rename)
+      row.appendChild(restore)
+      row.appendChild(download)
+      row.appendChild(del)
+      box.appendChild(row)
+    })
+  }
+
   var loadBackups = async function () {
     if (!state || !state.user.isAdmin) return
     try {
       var data = await api('/api/v1/backups')
+      bkData = data
       var list = data.backups || []
-      var total = list.reduce(function (s, b) { return s + b.size }, 0)
+      var manual = list.filter(function (b) { return b.manual })
+      var auto = list.filter(function (b) { return !b.manual })
+      var total = list.reduce(function (sum, b) { return sum + b.size }, 0)
       var blobs = data.blobs || {}
       var policy = data.policy || {}
-      setText('bkCount', list.length)
+      setText('bkManual', manual.length)
+      setText('bkAuto', auto.length)
+      setText('bkAutoDesc', policy.auto ? ('每 ' + policy.intervalHours + ' 小时 · 保留 ' + policy.keep + ' 份') : '未开启')
       setText('bkSize', bytes(total))
-      setText('bkLatest', list.length ? ago(list[0].createdAt) : '暂无')
-      setText('bkPolicy', policy.auto ? ('每 ' + policy.intervalHours + ' 小时 · 保留 ' + policy.keep + ' 份') : '未开启')
-      setText('bkBlobs', blobs.bytes > 0 ? (bytes(blobs.bytes) + ' · ' + (blobs.files || 0) + ' 个') : '未镜像')
-
-      var box = $('backupList')
-      box.innerHTML = ''
-      if (!list.length) {
-        box.innerHTML = '<div class="empty">还没有备份。点右上角「立即备份」创建第一份。</div>'
-        setText('backupHint', '')
-        return
-      }
-      list.forEach(function (b) {
-        var row = document.createElement('div')
-        row.className = 'item bk-item'
-        var info = document.createElement('div')
-        info.className = 'grow'
-        var name = document.createElement('div')
-        name.className = 'name'
-        name.style.fontFamily = 'ui-monospace,Menlo,monospace'
-        name.style.fontSize = '11.5px'
-        name.textContent = b.name
-        var meta = document.createElement('div')
-        meta.className = 'meta'
-        // 一份备份 = 数据库快照 + 共享的附件镜像
-        var parts = [ago(b.createdAt), bytes(b.size) + ' 数据库']
-        if (blobs.bytes > 0) parts.push('附件 ' + bytes(blobs.bytes) + '（共享）')
-        meta.textContent = parts.join(' · ')
-        info.appendChild(name)
-        info.appendChild(meta)
-        var result = document.createElement('span')
-        result.className = 'meta'
-        result.style.minWidth = '52px'
-        var verify = document.createElement('button')
-        verify.className = 'ghost small'
-        verify.textContent = '校验'
-        verify.onclick = async function () {
-          verify.disabled = true
-          result.textContent = '校验中…'
-          try {
-            var r = await api('/api/v1/backups/' + encodeURIComponent(b.name) + '/verify', { method: 'POST' })
-            result.textContent = r.ok ? '完整' : '损坏'
-            result.style.color = r.ok ? 'var(--ok)' : 'var(--danger)'
-          } catch (e) { result.textContent = '校验失败' } finally { verify.disabled = false }
-        }
-        var download = document.createElement('button')
-        download.className = 'ghost small'
-        download.textContent = '下载'
-        download.onclick = function () { window.location.href = '/api/v1/backups/' + encodeURIComponent(b.name) + '/download' }
-        var del = document.createElement('button')
-        del.className = 'danger small'
-        del.textContent = '删除'
-        del.onclick = async function () {
-          if (!confirm('删除备份 ' + b.name + '？此操作只删这份快照，不影响当前数据。')) return
-          await api('/api/v1/backups/' + encodeURIComponent(b.name), { method: 'DELETE' })
-          await loadBackups(); toast('已删除')
-        }
-        row.appendChild(info)
-        row.appendChild(result)
-        row.appendChild(verify)
-        row.appendChild(download)
-        row.appendChild(del)
-        box.appendChild(row)
-      })
-      setText('backupHint', '共 ' + list.length + ' 份快照，占用 ' + bytes(total) +
-        (blobs.bytes > 0 ? '（另有附件镜像 ' + bytes(blobs.bytes) + '，所有快照共用一份）' : '') + '。')
+      setText('bkBlobs', String(blobs.files || 0))
+      setText('bkBlobsDesc', blobs.bytes > 0 ? bytes(blobs.bytes) : '未镜像')
+      setText('bkSummary', '共 ' + list.length + ' 份 · ' + bytes(total))
+      if ($('bkAutoEnabled')) $('bkAutoEnabled').checked = Boolean(policy.auto)
+      if ($('bkInterval')) $('bkInterval').value = policy.intervalHours || 24
+      if ($('bkKeep')) $('bkKeep').value = policy.keep || 7
+      setText('backupHint', '手动备份不会被自动清理，只能手动删除')
+      renderBackupList()
     } catch (e) { setText('backupHint', '加载失败：' + e.message) }
   }
 
@@ -3396,6 +4649,43 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   }
 
   /** 行内解析：行内代码 / 公式 / 加粗 / 斜体 / 链接 / 裸链接 */
+  /** 引用标记（reference/citation）解析：只在渲染 assistant 正文时启用，其它场合保持原样 */
+  var citeList = null
+  var parseCite = function (src, at) {
+    if (src[at] !== '[') return null
+    var end = src.indexOf(']', at + 1)
+    if (end < 0) return null
+    var inner = src.slice(at + 1, end)
+    var colon = inner.indexOf(':')
+    if (colon <= 0) return null
+    var kind = inner.slice(0, colon)
+    if (kind !== 'reference' && kind !== 'citation') return null
+    var num = inner.slice(colon + 1)
+    if (!num.length || num.length > 3) return null
+    for (var n = 0; n < num.length; n += 1) {
+      var code = num.charCodeAt(n)
+      if (code < 48 || code > 57) return null
+    }
+    return { idx: Number(num), end: end + 1 }
+  }
+  var appendCite = function (box, idx) {
+    var sup = document.createElement('sup')
+    sup.className = 'md-cite'
+    var item = citeList && citeList[idx]
+    if (item && item.url) {
+      var a = document.createElement('a')
+      a.href = item.url
+      a.target = '_blank'
+      a.rel = 'noopener noreferrer'
+      if (item.title) a.title = item.title
+      a.textContent = String(idx + 1)
+      sup.appendChild(a)
+    } else {
+      sup.className += ' plain'
+      sup.textContent = String(idx + 1)
+    }
+    box.appendChild(sup)
+  }
   var appendInline = function (box, text) {
     var src = String(text || '')
     var pos = 0
@@ -3490,6 +4780,13 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         continue
       }
       if (hit.kind === 'link') {
+        // 模型正文里的来源标记 [reference:N] / [citation:N] → 上标序号（有搜索结果时带链接）
+        var cite = citeList === null ? null : parseCite(src, hit.at)
+        if (cite) {
+          appendCite(box, cite.idx)
+          pos = cite.end
+          continue
+        }
         // [文字](url)
         var close = src.indexOf(']', hit.at + 1)
         var paren = close > 0 ? src.indexOf('(', close) : -1
@@ -3519,11 +4816,14 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       var endUrl = src.length
       var stops = [' ', String.fromCharCode(9), String.fromCharCode(10), '<', '>', '）', ')', '】', ']', '，', '。', String.fromCharCode(39), String.fromCharCode(34)]
       for (var si = 0; si < stops.length; si += 1) {
+        if (!stops[si]) continue
         var idx = src.indexOf(stops[si], hit.at)
         if (idx >= 0 && idx < endUrl) endUrl = idx
       }
       // 结尾的英文句点不算链接的一部分
       while (endUrl > hit.at && /[.,;:!?]$/.test(src.slice(hit.at, endUrl))) endUrl -= 1
+      // 兜底：结束位置必须前进，否则主循环会卡死（曾经有空分隔符导致整页冻结）
+      if (endUrl <= hit.at) endUrl = hit.at + 1
       var raw = src.slice(hit.at, endUrl)
       var a = document.createElement('a')
       a.className = 'md-link'
@@ -3836,7 +5136,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     })
     var hr = document.createElement('hr'); menu.appendChild(hr)
     add(chatMode === '1' ? '彻底删除' : '删除', 'trash', true, async function () {
-      var msg = chatMode === '1' ? '彻底删除这条会话？不可恢复。' : '删除这条会话？可在回收站恢复。'
+      var msg = chatMode === '1' ? '彻底删除这条会话？不可恢复' : '删除这条会话？可在回收站恢复'
       if (!confirm(msg)) return
       try {
         var method = chatMode === '1' ? 'DELETE' : 'POST'
@@ -3844,7 +5144,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         await api(path, { method: method, body: method === 'POST' ? '{}' : undefined })
         if (activeChat === chat.id) {
           activeChat = null
-          $('chatDetail').innerHTML = emptyDetail('还没有选中会话', '从左侧列表点一条，这里会显示完整对话、代码块与附件。')
+          $('chatDetail').innerHTML = emptyDetail('还没有选中会话', '从左侧列表点一条，这里会显示完整对话、代码块与附件')
         }
         toast('已删除'); await loadChats()
       } catch (e) { toast(e.message) }
@@ -3857,6 +5157,11 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   var renderChatList = function () {
     var box = $('chatItems')
     box.innerHTML = ''
+    // 没有选中会话时回到列表视图（窄屏二选一）
+    if (!activeChat) {
+      var wrapEl = document.querySelector('.chats')
+      if (wrapEl) wrapEl.classList.remove('detail-open')
+    }
     // 多选栏与选中数保持一致（退出多选时自动隐藏）
     if (multiMode && !selectedChats.size) {
       // 全删完后没有选中项，保持栏可见但计数为 0，由 syncMultiBar 处理
@@ -3909,7 +5214,13 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       main.className = 'ci-main'
       var t = document.createElement('div')
       t.className = 't'
-      t.textContent = (c.pinned ? '📌 ' : '') + (c.title || '(无标题)')
+      if (c.pinned) {
+        // 置顶用图标而不是 emoji，深浅色下都清晰
+        t.innerHTML = '<svg class="pin" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 3h6l-1 6 4 3H6l4-3z"/></svg>'
+      }
+      var tt = document.createElement('span')
+      tt.textContent = c.title || '(无标题)'
+      t.appendChild(tt)
       var m = document.createElement('div')
       m.className = 'm'
       m.innerHTML = '<span>' + dateText(c.updatedAt) + '</span><span>rev ' + c.rev + '</span>' +
@@ -3935,6 +5246,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   var openChat = async function (id) {
     activeChat = id
     renderChatList()
+    var wrap = document.querySelector('.chats')
+    if (wrap) wrap.classList.add('detail-open')
     var detail = $('chatDetail')
     detail.innerHTML = emptyDetail('加载中…', '')
     try {
@@ -3944,6 +5257,16 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       var messages = Array.isArray(payload.messages) ? payload.messages : []
       var head = document.createElement('div')
       head.className = 'chat-detail-head'
+      // 窄屏下列表与详情二选一，这里给一个返回入口
+      var back = document.createElement('button')
+      back.className = 'ghost icon small back'
+      back.title = '返回会话列表'
+      back.innerHTML = '<svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>'
+      back.onclick = function () {
+        var wrap = document.querySelector('.chats')
+        if (wrap) wrap.classList.remove('detail-open')
+      }
+      head.appendChild(back)
       var title = document.createElement('div')
       title.className = 't'
       title.textContent = payload.title || chat.title || '(无标题)'
@@ -3970,7 +5293,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           try {
             await api('/web/chats/' + encodeURIComponent(id) + '?purge=1', { method: 'DELETE' })
             activeChat = null; await loadChats()
-            detail.innerHTML = emptyDetail('这条会话已彻底删除', '它不在回收站里，无法恢复。')
+            detail.innerHTML = emptyDetail('这条会话已彻底删除', '它不在回收站里，无法恢复')
             toast('已彻底删除')
           } catch (e) { toast(e.message) }
         }
@@ -3984,7 +5307,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           try {
             await api('/web/chats/' + encodeURIComponent(id), { method: 'DELETE' })
             activeChat = null; await loadChats()
-            detail.innerHTML = emptyDetail('已移入回收站', '可以在左侧切到「回收站」恢复或彻底删除。')
+            detail.innerHTML = emptyDetail('已移入回收站', '可以在左侧切到「回收站」恢复或彻底删除')
             toast('已移入回收站')
           } catch (e) { toast(e.message) }
         }
@@ -3993,7 +5316,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       var msgs = document.createElement('div')
       msgs.className = 'chat-msgs'
       if (!messages.length) {
-        msgs.innerHTML = emptyDetail('这条会话没有消息', '可能导入时只有标题，或者内容为空。')
+        msgs.innerHTML = emptyDetail('这条会话没有消息', '可能导入时只有标题，或者内容为空')
       } else {
         messages.forEach(function (m) {
           var isUser = m.role === 'user'
@@ -4017,6 +5340,24 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
             : (textBlocks.length ? textBlocks.map(function (b) { return b.text || '' }).join(String.fromCharCode(10) + String.fromCharCode(10)) : String(m.content || ''))
           var tools = isUser ? [] : pick(['tool', 'search', 'tool_search', 'image_search', 'tool_image_search', 'tool_open'])
 
+          // 引用序号：[reference:N] / [citation:N] 对应「按 blocks 顺序摊平搜索结果」的下标。
+          // 映射不可靠时（下标越界/没有搜索结果）只渲染上标数字，不猜链接。
+          var cites = []
+          if (!isUser) {
+            blocks.forEach(function (b) {
+              if (!b) return
+              if (b.type !== 'search' && b.type !== 'image_search' && b.type !== 'tool_search' && b.type !== 'tool_image_search') return
+              var results = Array.isArray(b.results) ? b.results : []
+              results.forEach(function (r) {
+                var u = plainText(r && r.url)
+                cites.push({
+                  url: /^https?:\\/\\//i.test(u) ? u : '',
+                  title: plainText(r && (r.title || r.name || '')),
+                })
+              })
+            })
+          }
+
           // 思考过程默认折叠：不占阅读空间，需要时展开
           if (thinking) {
             var det = document.createElement('details')
@@ -4038,7 +5379,9 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
             var textEl = document.createElement('div')
             textEl.className = 'text'
             // 用轻量 Markdown 渲染：代码块可复制、URL 可点击
-            renderMarkdown(textEl, body)
+            // 引用标记只在 assistant 正文里转换；代码块/行内代码里的原样保留
+            citeList = isUser ? null : cites
+            try { renderMarkdown(textEl, body) } finally { citeList = null }
             bubble.appendChild(textEl)
           }
 
@@ -4313,7 +5656,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     if (!prefs || dsAsyncLoaded) return
     dsAsyncLoaded = true
     if ($('dsAsyncEnabled')) $('dsAsyncEnabled').checked = Boolean(prefs.enabled)
-    if ($('dsAsyncSec')) $('dsAsyncSec').value = Number(prefs.intervalSec) || 120
+    if ($('dsAsyncSec')) $('dsAsyncSec').value = Number(prefs.intervalSec) || 1
   }
 
   var renderDsAccounts = function () {
@@ -4353,7 +5696,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 
   var renderDsQueue = function () {
     if (!$('dsQueue')) return
-    $('dsQueue').textContent = dsQueue.length ? ('异步队列 ' + dsQueue.length + ' 个') : ''
+    $('dsQueue').textContent = dsQueue.length ? ('排队中 ' + dsQueue.length + ' 个') : ''
   }
 
   var renderDsList = function () {
@@ -4404,6 +5747,15 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       fillDsAsync(status.async)
       renderDsAccounts()
       renderDsQueue()
+      // 已有任务在跑（或排队）：直接恢复进度显示，别让用户以为卡住
+      if (status.activeJob && !dsJob) {
+        dsJob = status.activeJob
+        showDsProgress('接上正在运行的任务…')
+        dsPoll()
+      } else if (!status.activeJob && dsQueue.length && !dsJob) {
+        showDsProgress('排队中：第 1 位，前面的任务完成后自动开始')
+        watchDsQueue()
+      }
       return status
     } catch (e) {
       toast(e.message)
@@ -4427,7 +5779,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       dsSelected = {}
       renderDsList()
       if ($('dsListHint')) {
-        $('dsListHint').textContent = '远端 ' + (data.total || 0) + ' 条，可同步 ' + (data.syncable || 0) + ' 条；「本地没有」或「有更新」可一键选中。'
+        $('dsListHint').textContent = '远端 ' + (data.total || 0) + ' 条，可同步 ' + (data.syncable || 0) + ' 条'
       }
     } catch (e) {
       if (box) box.innerHTML = '<div class="empty">读取失败：' + esc(e.message) + '</div>'
@@ -4459,12 +5811,12 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         method: 'PUT',
         body: JSON.stringify({
           enabled: $('dsAsyncEnabled').checked,
-          intervalSec: Number($('dsAsyncSec').value) || 120,
+          intervalSec: Number($('dsAsyncSec').value) || 1,
         }),
       })
       dsAsyncLoaded = true
       if ($('dsAsyncEnabled')) $('dsAsyncEnabled').checked = Boolean(saved.enabled)
-      if ($('dsAsyncSec')) $('dsAsyncSec').value = Number(saved.intervalSec) || 120
+      if ($('dsAsyncSec')) $('dsAsyncSec').value = Number(saved.intervalSec) || 1
       toast(saved.enabled ? '异步拉取已开启' : '异步拉取已关闭')
     } catch (e) { toast(e.message) }
   }
@@ -4475,13 +5827,21 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       if (!dsJob) return
       try {
         var job = await api('/api/v1/dsweb/pull/' + dsJob)
-        var pct = job.total ? Math.round((job.done * 100) / job.total) : 0
+        var pct = job.total ? Math.round((job.done * 100) / job.total) : (job.phase === 'listing' ? 3 : 0)
         setText('dsProgressPct', pct + '%')
         if ($('dsFill')) $('dsFill').style.width = Math.min(100, pct) + '%'
-        setText('dsProgressText',
-          (job.phase === 'listing' ? '读取远端列表…' : ('拉取 ' + job.done + '/' + job.total)) +
+        var summary = job.phase === 'listing'
+          ? '读取远端列表…'
+          : (!job.total ? '没有可拉取的会话' : ('拉取 ' + job.done + '/' + job.total))
+        setText('dsProgressText', summary +
           ' · 新增 ' + job.imported + ' / 合并 ' + job.merged + ' / 跳过 ' + job.skipped +
           ' / 附件 ' + job.files + ' / 失败 ' + job.failed)
+        // 步骤行：附件进度 / 下一条倒计时，避免「卡在第一个」的错觉
+        var stepText = ''
+        if (job.nextInMs > 0) stepText = '下一条 ' + Math.ceil(job.nextInMs / 1000) + ' 秒后开始'
+        else if (job.step) stepText = job.step
+        if (job.currentTitle) stepText = (stepText ? stepText + ' · ' : '') + '当前：' + job.currentTitle
+        setText('dsStep', stepText)
         if (job.status === 'running') { dsPoll(); return }
         dsJob = ''
         if (job.status === 'done') {
@@ -4494,14 +5854,17 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         } else {
           toast('拉取失败：' + (job.error || '未知错误'))
         }
+        setText('dsStep', job.status === 'done' ? '任务完成' : (job.error || '任务结束'))
         if ($('dsProgressWrap')) {
-          setTimeout(function () { $('dsProgressWrap').classList.add('hidden') }, 2500)
+          setTimeout(function () { $('dsProgressWrap').classList.add('hidden'); setText('dsStep', '') }, 6000)
         }
         dsQueue = []
         renderDsQueue()
       } catch (e) {
         dsJob = ''
+        setText('dsStep', '查询进度失败：' + e.message)
         toast(e.message)
+        if ($('dsProgressWrap')) setTimeout(function () { $('dsProgressWrap').classList.add('hidden') }, 4000)
       }
     }, 900)
   }
@@ -4513,16 +5876,18 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     if (scope === 'selected' && !ids.length) { toast('先勾选要拉取的会话'); return }
     if (scope === 'selected' && !confirm('拉取选中的 ' + ids.length + ' 条会话？')) return
     if (scope === 'syncable' && !confirm('拉取 ' + syncable + ' 条可同步会话？')) return
-    if (scope === 'all' && !confirm('全量拉取该账号下的全部 ' + dsItems.length + ' 条会话？会话多时会持续较久。')) return
+    if (scope === 'all' && !confirm('全量拉取该账号下的全部 ' + dsItems.length + ' 条会话？会话多时会持续较久')) return
     try {
-      var body = { account: dsAccountId, mode: $('dsMode').value }
+      var body = { account: dsAccountId, mode: $('dsMode').value, withFiles: !$('dsWithFiles') || $('dsWithFiles').checked }
       if (scope === 'all') body.all = true
       else if (scope === 'syncable') body.syncable = true
       else body.ids = ids
       var r = await api('/api/v1/dsweb/pull', { method: 'POST', body: JSON.stringify(body) })
       if (r.queued) {
+        showDsProgress('排队中：第 ' + (r.position || 1) + ' 位，前面的任务完成后自动开始')
         toast('已加入异步队列（第 ' + (r.position || 1) + ' 位）')
         await loadDsWeb()
+        watchDsQueue()
         return
       }
       dsJob = r.job
@@ -4531,7 +5896,66 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       setText('dsProgressPct', '0%')
       if ($('dsFill')) $('dsFill').style.width = '0%'
       dsPoll()
-    } catch (e) { toast(e.message) }
+    } catch (e) {
+      // 已有任务在跑：直接接上那个任务的进度，而不是只弹一句「忙」
+      if (/已有拉取任务/.test(String(e.message || ''))) {
+        var attached = await attachDsRunning()
+        if (attached) { toast('已有任务在运行，已接上进度'); return }
+      }
+      toast(e.message)
+    }
+  }
+
+  /** 显示进度区并重置文案 */
+  var showDsProgress = function (text) {
+    if ($('dsProgressWrap')) $('dsProgressWrap').classList.remove('hidden')
+    setText('dsProgressText', text || '准备中…')
+    setText('dsProgressPct', '0%')
+    if ($('dsFill')) $('dsFill').style.width = '0%'
+  }
+
+  /** 查询当前账号是否有在跑的任务，有就接上轮询 */
+  var attachDsRunning = async function () {
+    try {
+      var st = await api('/api/v1/dsweb/status?account=' + encodeURIComponent(dsAccountId || ''))
+      if (st.activeJob) {
+        dsJob = st.activeJob
+        showDsProgress('接上正在运行的任务…')
+        dsPoll()
+        return true
+      }
+    } catch (e) { /* ignore */ }
+    return false
+  }
+
+  /** 异步排队：等队列前方的任务结束，出现活动任务后自动接上进度 */
+  var dsQueueTimer = null
+  var watchDsQueue = function () {
+    if (dsQueueTimer) clearTimeout(dsQueueTimer)
+    dsQueueTimer = setTimeout(async function () {
+      try {
+        var st = await api('/api/v1/dsweb/status?account=' + encodeURIComponent(dsAccountId || ''))
+        if (st.activeJob) {
+          dsJob = st.activeJob
+          setText('dsStep', '队列任务已开始')
+          dsPoll()
+          return
+        }
+        var pos = (st.queue || []).findIndex(function (item) { return item.account === dsAccountId })
+        if (pos >= 0) {
+          setText('dsProgressText', '排队中：第 ' + (pos + 1) + ' 位')
+          watchDsQueue()
+          return
+        }
+        setText('dsProgressText', '队列为空，任务可能已完成')
+        setText('dsStep', '可刷新远端列表查看结果')
+        if ($('dsProgressWrap')) setTimeout(function () { $('dsProgressWrap').classList.add('hidden') }, 5000)
+        void loadDsWeb()
+        void loadDsLibrary(true)
+      } catch (e) {
+        watchDsQueue()
+      }
+    }, 2000)
   }
 
   var cancelDsJob = async function () {
@@ -4644,7 +6068,13 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       b.classList.toggle('on', b.getAttribute('data-tab') === name)
     })
     document.querySelectorAll('[data-view]').forEach(function (v) {
-      v.classList.toggle('hidden', v.getAttribute('data-view') !== name)
+      var active = v.getAttribute('data-view') === name
+      v.classList.toggle('hidden', !active)
+      // 页面滚动发生在 .page 上，切页回到顶部，避免顶部卡片被藏起来
+      if (active) {
+        var page = v.querySelector('.page')
+        if (page) page.scrollTop = 0
+      }
     })
     if (name === 'dashboard') { pollUsage(); loadSeries() }
     if (name === 'chats') { loadChats(); startWebLive() }
@@ -4658,12 +6088,23 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       // 进入页面默认停在「数据存储」，并按当前分栏加载对应数据
       switchSyncTab(syncTab || 'storage')
     }
-    if (name === 'profile' && state && state.user.isAdmin) { loadBackups(); loadAudit() }
+    if (name === 'profile' && state && state.user.isAdmin) {
+      loadBackups(); loadAudit()
+    }
+    if (name === 'settings' && state && state.user.isAdmin) {
+      identityLoaded = false
+      void renderIdentity()
+    }
   }
 
   var applyCollapsed = function (collapsed) {
-    $('side').classList.toggle('collapsed', collapsed)
-    $('collapser').textContent = collapsed ? '>' : '<'
+    var side = $('side')
+    if (!side) return
+    side.classList.toggle('collapsed', collapsed)
+    // 只换文案，保留图标（之前用 textContent 会把 svg 和标签一起抹掉）
+    var label = $('collapser').querySelector('.t')
+    if (label) label.textContent = collapsed ? '展开' : '收起'
+    $('collapser').title = collapsed ? '展开侧边栏' : '收起侧边栏'
     try { localStorage.setItem('relay-side', collapsed ? '1' : '0') } catch (e) {}
   }
   $('collapser').onclick = function () { applyCollapsed(!$('side').classList.contains('collapsed')) }
@@ -4691,8 +6132,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     var ids = [...selectedChats]
     if (!ids.length) return
     var msg = chatMode === '1'
-      ? '彻底删除选中的 ' + ids.length + ' 条会话？不可恢复。'
-      : '删除选中的 ' + ids.length + ' 条会话？可在回收站恢复。'
+      ? '彻底删除选中的 ' + ids.length + ' 条会话？不可恢复'
+      : '删除选中的 ' + ids.length + ' 条会话？可在回收站恢复'
     if (!confirm(msg)) return
     var btn = $('mbDelete')
     btn.disabled = true
@@ -4796,7 +6237,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       $('clearTrashBtn').classList.toggle('hidden', chatMode !== '1')
       document.querySelectorAll('#chatSeg button').forEach(function (x) { x.classList.toggle('on', x === b) })
       activeChat = null
-      $('chatDetail').innerHTML = emptyDetail('还没有选中会话', '从左侧列表点一条，这里会显示完整对话、代码块与附件。')
+      $('chatDetail').innerHTML = emptyDetail('还没有选中会话', '从左侧列表点一条，这里会显示完整对话、代码块与附件')
       // 整列表淡入，让「全部 ↔ 回收站」的切换有明确的空间感
       var items = $('chatItems')
       if (items) {
@@ -4975,8 +6416,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     $('dsCancel').onclick = function () { void cancelDsJob() }
   }
 
-  if ($('czPlan')) {
-    $('czPlan').onclick = function () { void loadCzPlan() }
+  if ($('czStart')) {
     $('czStart').onclick = function () { void startCz() }
     $('czCancel').onclick = function () { void cancelCz() }
     $('czDim').oninput = function () { setText('czDimVal', $('czDim').value); scheduleCzPlan() }
@@ -4993,6 +6433,43 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     } catch (e) { toast(e.message) }
   }
   $('lp').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('loginBtn').click() })
+  $('lu').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('lp').focus() })
+  if ($('pwToggle')) {
+    $('pwToggle').onclick = function () {
+      var box = $('lp')
+      var show = box.type === 'password'
+      box.type = show ? 'text' : 'password'
+      $('pwToggle').title = show ? '隐藏密码' : '显示密码'
+      box.focus()
+    }
+  }
+  /* 主题切换：未手动选过就跟随系统，选过就记住 */
+  var syncThemeIcon = function () {
+    var btn = $('themeBtn')
+    if (!btn) return
+    var forced = document.documentElement.getAttribute('data-theme')
+    var dark = forced ? forced === 'dark'
+      : (window.matchMedia && window.matchMedia('(prefers-color-scheme:dark)').matches)
+    var icon = $('themeIcon')
+    if (icon) {
+      icon.innerHTML = dark
+        ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'
+        : '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'
+    }
+    btn.title = dark ? '切换到浅色' : '切换到深色'
+  }
+  if ($('themeBtn')) {
+    $('themeBtn').onclick = function () {
+      var forced = document.documentElement.getAttribute('data-theme')
+      var dark = forced ? forced === 'dark'
+        : (window.matchMedia && window.matchMedia('(prefers-color-scheme:dark)').matches)
+      var next = dark ? 'light' : 'dark'
+      document.documentElement.setAttribute('data-theme', next)
+      try { localStorage.setItem('relay-theme', next) } catch (e) {}
+      syncThemeIcon()
+    }
+    syncThemeIcon()
+  }
   $('logout').onclick = async function () {
     try { await api('/web/logout', { method: 'POST', body: '{}' }) } catch (e) {}
     state = null; usage = null; series = null; await load()
@@ -5002,6 +6479,135 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   })
 
 
+
+  if ($('dshBalSave')) {
+    $('dshBalSave').onclick = async function () {
+      try {
+        var r = await api('/api/v1/dsh/refresh-settings', {
+          method: 'PUT',
+          body: JSON.stringify({
+            enabled: $('dshBalEnabled').checked,
+            afterCall: $('dshBalAfter').checked,
+            intervalSec: Number($('dshBalSec').value) || 5,
+          }),
+        })
+        var cfg = r.settings || {}
+        setText('dshBalHint', cfg.enabled ? '已开启，每 ' + (Number(cfg.intervalSec) >= 60 ? Math.round(cfg.intervalSec / 60) + ' 分钟' : cfg.intervalSec + ' 秒') + '刷新一次' : '未开启定时刷新')
+        toast('刷新设置已保存')
+      } catch (e) { toast(e.message) }
+    }
+  }
+
+  if ($('upBalSave')) {
+    $('upBalSave').onclick = async function () {
+      try {
+        var r = await api('/api/v1/upstreams/refresh-settings', {
+          method: 'PUT',
+          body: JSON.stringify({
+            enabled: $('upBalEnabled').checked,
+            afterCall: $('upBalAfter').checked,
+            intervalSec: Number($('upBalSec').value) || 5,
+          }),
+        })
+        var cfg = r.settings || {}
+        setText('upBalHint', cfg.enabled
+          ? '已开启，每 ' + (Number(cfg.intervalSec) >= 60 ? Math.round(cfg.intervalSec / 60) + ' 分钟' : cfg.intervalSec + ' 秒') + '刷新一次'
+          : '未开启定时刷新')
+        toast('余额刷新设置已保存')
+      } catch (e) { toast(e.message) }
+    }
+  }
+  if ($('upBalRefreshNow')) {
+    $('upBalRefreshNow').onclick = async function () {
+      var btn = $('upBalRefreshNow')
+      btn.disabled = true
+      setText('upBalHint', '正在刷新…')
+      try {
+        var r = await api('/api/v1/upstreams/balance/refresh-all', { method: 'POST', body: '{}' })
+        setText('upBalHint', '已刷新 ' + (r.ok || 0) + ' 个' + (r.failed ? '，失败 ' + r.failed + ' 个' : ''))
+        toast('余额已更新')
+        await loadUpAll()
+      } catch (e) {
+        setText('upBalHint', '刷新失败：' + e.message)
+        toast(e.message)
+      } finally { btn.disabled = false }
+    }
+  }
+
+  if ($('boardReload')) $('boardReload').onclick = function () { void loadUpAll() }
+  if ($('probeAll')) $('probeAll').onclick = function () { void probeAll() }
+  if ($('dsClear')) $('dsClear').onclick = function () {
+    if (!dsLaneIds().length) { toast('DS 路线已经是空的'); return }
+    if (!confirm('清空 DS 路线？清空后不再走 DS 网页账号（账号本身不会被删除）')) return
+    dsLaneClear()
+  }
+
+  var tpModels = []
+  var renderTpModels = function () {
+    var box = $('tpModelChips')
+    if (!box) return
+    box.innerHTML = ''
+    tpModels.forEach(function (name, index) {
+      var tag = document.createElement('span')
+      tag.className = 'chip-tag'
+      tag.appendChild(document.createTextNode(name))
+      var del = document.createElement('button')
+      del.type = 'button'
+      del.textContent = '×'
+      del.title = '移除'
+      del.onclick = function () { tpModels.splice(index, 1); renderTpModels() }
+      tag.appendChild(del)
+      box.appendChild(tag)
+    })
+  }
+  var addTpModel = function () {
+    var input = $('tpModelInput')
+    if (!input) return
+    var name = input.value.trim()
+    if (!name) return
+    if (tpModels.indexOf(name) < 0) tpModels.push(name)
+    input.value = ''
+    renderTpModels()
+    input.focus()
+  }
+
+  if ($('tpModelAdd')) $('tpModelAdd').onclick = addTpModel
+  if ($('tpModelInput')) {
+    $('tpModelInput').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); addTpModel() }
+    })
+  }
+
+  if ($('tpAdd')) {
+    $('tpAdd').onclick = async function () {
+      var btn = $('tpAdd')
+      btn.disabled = true
+      try {
+        await api('/api/v1/upstreams', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: $('tpName').value.trim() || '第三方 API',
+            baseUrl: $('tpBase').value.trim(),
+            apiKey: $('tpKey').value,
+            kind: 'thirdparty',
+            protocol: $('tpProtocol') && $('tpProtocol').value === 'anthropic' ? 'anthropic' : 'openai',
+            models: tpModels.slice(),
+          }),
+        })
+        $('tpName').value = ''
+        $('tpBase').value = ''
+        $('tpKey').value = ''
+        tpModels = []
+        renderTpModels()
+        setText('tpHint', '已添加。到「已配置的上游」把它拖进「文字聊天」列即可启用')
+        toast('已添加第三方上游')
+        await loadUpAll()
+      } catch (e) {
+        setText('tpHint', '添加失败：' + e.message)
+        toast(e.message)
+      } finally { btn.disabled = false }
+    }
+  }
 
   $('upAdd').onclick = async function () {
     try {
@@ -5038,9 +6644,10 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       btn.disabled = true
       btn.textContent = '验证中…'
       try {
-        var r = await addUpDsAccount(value, $('upDsLabel').value.trim())
+        var labelInput = $('upDsLabel2') || $('upDsLabel')
+        var r = await addUpDsAccount(value, labelInput ? labelInput.value.trim() : '')
         $('upDsToken').value = ''
-        $('upDsLabel').value = ''
+        if (labelInput) labelInput.value = ''
         toast(r.reused ? '这个账号已经在列表里，已刷新令牌' : ('已添加，首屏 ' + r.firstPage + ' 条'))
         void loadUpDsStatus()
       } catch (e) {
@@ -5118,7 +6725,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   }
   /** 清空全部历史：入口在「数据维护 → 危险操作」，用弹窗输入确认词，避免依赖页面上的输入框 */
   $('clearChatsBtn').onclick = async function () {
-    var text = prompt('此操作会删除服务器上全部会话与附件，不可恢复。' +
+    var text = prompt('此操作会删除服务器上全部会话与附件，不可恢复' +
       String.fromCharCode(10) + '请输入 CLEAR ALL 确认：')
     if (text === null) return
     if (String(text).trim() !== 'CLEAR ALL') {
@@ -5160,6 +6767,49 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   }
 
   if ($('updateCheck')) $('updateCheck').onclick = function () { void loadUpdate(true) }
+  if ($('updateApply')) {
+    $('updateApply').onclick = async function () {
+      if (!confirm('下载新版本并覆盖程序文件？完成后会自动重启，期间服务中断几秒')) return
+      var btn = $('updateApply')
+      btn.disabled = true
+      btn.textContent = '更新中…'
+      if ($('updProgress')) $('updProgress').classList.remove('hidden')
+      try {
+        await api('/api/v1/system/update/apply', { method: 'POST', body: '{}' })
+        var timer = setInterval(async function () {
+          try {
+            var r = await api('/api/v1/system/update/apply')
+            var st = r.state || {}
+            if ($('updFill')) $('updFill').style.width = (st.progress || 0) + '%'
+            setText('updPct', (st.progress || 0) + '%')
+            setText('updText', st.message || st.status || '更新中…')
+            if (st.status === 'error') {
+              clearInterval(timer)
+              btn.disabled = false; btn.textContent = '下载并自动更新'
+              setText('updNote', '更新失败：' + (st.message || ''))
+            }
+            if (st.status === 'done' || st.status === 'restarting') {
+              clearInterval(timer)
+              setText('updNote', '正在重启，页面稍后自动刷新…')
+              var waited = 0
+              var wait = setInterval(function () {
+                waited += 2000
+                fetch('/api/v1/relay/info', { credentials: 'same-origin' }).then(function (res) {
+                  if (res.ok) { clearInterval(wait); location.reload() }
+                }).catch(function () {})
+                if (waited > 180000) clearInterval(wait)
+              }, 2000)
+            }
+          } catch (e) {
+            // 重启瞬间接口不可用，属正常
+          }
+        }, 1200)
+      } catch (e) {
+        btn.disabled = false; btn.textContent = '下载并自动更新'
+        toast('更新失败：' + e.message)
+      }
+    }
+  }
 
   $('changePass').onclick = async function () {
     try {
@@ -5212,7 +6862,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     toast('开始下载' + (kind === 'audit' ? '审计' : '调用') + '日志')
   }
   $('clearTrashBtn').onclick = async function () {
-    if (!confirm('清空回收站？其中的会话将被彻底删除，不可恢复。')) return
+    if (!confirm('清空回收站？其中的会话将被彻底删除，不可恢复')) return
     try {
       var r = await api('/web/chats/trash', { method: 'DELETE' })
       toast('已清空 ' + r.count + ' 条')
@@ -5225,18 +6875,40 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   if ($('auditRefresh')) $('auditRefresh').onclick = function () { loadAudit(); toast('已刷新') }
 
   $('tokenPurge').onclick = async function () {
-    if (!confirm('删除所有已吊销 / 已过期的设备令牌？')) return
+    if (!confirm('删除所有已过期的设备令牌？')) return
     try {
       var r = await api('/api/v1/auth/tokens/purge', { method: 'POST', body: '{}' })
       await load(); toast('已删除 ' + r.count + ' 条')
     } catch (e) { toast(e.message) }
   }
-  $('userAdd').onclick = async function () {
-    try {
-      await api('/api/v1/users', { method: 'POST', body: JSON.stringify({ username: $('nu').value, password: $('np').value }) })
-      $('nu').value = ''; $('np').value = ''
-      await load(); toast('已添加')
-    } catch (e) { toast(e.message) }
+  if ($('idSource')) {
+    var syncIdLocal = function () {
+      if ($('idLocal')) $('idLocal').classList.toggle('hidden', $('idSource').value !== 'local')
+    }
+    $('idSource').onchange = syncIdLocal
+    $('idSave').onclick = async function () {
+      var btn = $('idSave')
+      btn.disabled = true
+      setText('idHint', '')
+      try {
+        var body = { source: $('idSource').value }
+        if (body.source === 'local') {
+          body.name = $('idName').value
+          body.avatar = $('idAvatar').value
+        }
+        currentIdentity = await api('/api/v1/identity', { method: 'PUT', body: JSON.stringify(body) })
+        identityLoaded = true
+        await load()
+        setText('idHint', '已保存')
+        toast('显示身份已保存')
+      } catch (e) {
+        setText('idHint', '保存失败：' + e.message)
+        toast('保存失败：' + e.message)
+      } finally {
+        btn.disabled = false
+      }
+    }
+    syncIdLocal()
   }
   $('backupCreate').onclick = async function () {
     var btn = $('backupCreate')
@@ -5244,16 +6916,38 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     btn.disabled = true; btn.textContent = '备份中…'
     try {
       var r = await api('/api/v1/backups', { method: 'POST', body: '{}' })
+      bkTab = 'manual'
+      document.querySelectorAll('#bkTabs button').forEach(function (x) {
+        x.classList.toggle('on', x.getAttribute('data-bktab') === 'manual')
+      })
       await loadBackups(); toast('备份完成 · ' + bytes(r.backup.size))
     } catch (e) { toast(e.message) } finally { btn.disabled = false; btn.textContent = old }
   }
-  $('syncRefresh').onclick = async function () { await load(); toast('已刷新') }
-  $('syncFull').onclick = async function () {
-    if (!confirm('触发全量同步？各设备下次拉取会重新校验全部会话。')) return
-    try {
-      await api('/web/sync/full', { method: 'POST', body: '{}' })
-      await load(); toast('已触发')
-    } catch (e) { toast(e.message) }
+  if ($('bkTabs')) {
+    $('bkTabs').addEventListener('click', function (e) {
+      var btn = e.target.closest('button[data-bktab]')
+      if (!btn) return
+      bkTab = btn.getAttribute('data-bktab')
+      document.querySelectorAll('#bkTabs button').forEach(function (x) { x.classList.toggle('on', x === btn) })
+      renderBackupList()
+    })
+  }
+  if ($('bkPolicySave')) {
+    $('bkPolicySave').onclick = async function () {
+      try {
+        var r = await api('/api/v1/backups/policy', {
+          method: 'PUT',
+          body: JSON.stringify({
+            enabled: $('bkAutoEnabled').checked,
+            intervalHours: Number($('bkInterval').value) || 24,
+            keep: Number($('bkKeep').value) || 7,
+          }),
+        })
+        setText('bkPolicyHint', '已保存')
+        await loadBackups()
+        toast('自动备份设置已保存')
+      } catch (e) { setText('bkPolicyHint', '保存失败：' + e.message) }
+    }
   }
 
   setInterval(pollUsage, 5000)

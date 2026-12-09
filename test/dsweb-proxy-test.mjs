@@ -13,20 +13,24 @@ const check = (name, fn) => {
 }
 
 console.log('对话拼装')
-check('系统提示 + 多轮角色', () => {
+check('不加系统提示与角色标签，按自然顺序拼接', () => {
   const prompt = buildPrompt([
+    { role: 'system', content: '你是助手' },
     { role: 'user', content: '第一问' },
     { role: 'assistant', content: '第一答' },
     { role: 'user', content: '第二问' },
-  ], '你是助手')
-  assert.match(prompt, /\[系统\]\n你是助手/)
-  assert.match(prompt, /用户：第一问/)
-  assert.match(prompt, /助手：第一答/)
-  assert.match(prompt, /用户：第二问/)
+  ])
+  assert.equal(prompt, '第一问\n\n第一答\n\n第二问')
+  assert.ok(!/系统|用户：|助手：/.test(prompt))
+})
+
+check('单轮直接就是用户原话', () => {
+  const prompt = buildPrompt([{ role: 'user', content: '  帮我看看这段代码  ' }])
+  assert.equal(prompt, '  帮我看看这段代码  ')
 })
 check('content 数组只取 text', () => {
   const prompt = buildPrompt([{ role: 'user', content: [{ type: 'text', text: '看图' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AA' } }] }])
-  assert.equal(prompt, '用户：看图')
+  assert.equal(prompt, '看图')
 })
 
 console.log('SSE patch')

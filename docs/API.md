@@ -1407,16 +1407,11 @@ WebUI 的进度条把上传映射为 0–35%，解析映射为 35–100%。
 
 ---
 
-## 9. 用户管理（管理员）
+## 9. 用户管理（v2.17.0 起已下线）
 
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/api/v1/users` | 列表 |
-| POST | `/api/v1/users` | `{username,password,isAdmin}` |
-| PATCH | `/api/v1/users/:id` | `{password?,disabled?}`；改密码会吊销该用户全部令牌 |
-| DELETE | `/api/v1/users/:id` | 删除用户及其全部会话/令牌/账号 |
-
-用户名 `3-32` 位字母数字/点/下划线/横线；密码至少 8 位。不能停用或删除自己。
+> 多用户已移除：只保留初始化时创建的唯一管理员，WebUI「个人资料 → 账号管理」也已删除。
+> `GET/POST /api/v1/users`、`PATCH/DELETE /api/v1/users/:id` 均不再提供，请求返回 `404 not_found`。
+> 管理员本人的改密码与个人资料请使用 `/api/v1/auth/*` 与 `/api/v1/identity`。
 
 ---
 
@@ -1509,6 +1504,8 @@ await relayFetch(server, '/api/v1/sync/ack', {
 
 ## 13. 版本与变更
 
+- `v2.18.0`：版本号由 2.17.0 升级到 2.18.0，用于验证「检查更新」链路（公开仓库 `xdtbp/deeplink-relay-server` 的 Release）；本次不改变运行时逻辑，仅版本号与发布/文档更新。当前 ds_web 调用逻辑还在打磨，暂时不推荐使用。
+
 - `v2.15.0`：新增**附件压缩**（维护页，均衡/极限/自定义，WebP 重编码，压缩前硬链接备份，进度与取消）；仪表盘时间轴改为「MM/DD HH:MM」并按分桶边界对齐，1h/24h/3d 的起止窗口直接显示在 KPI 副标题；附件压缩支持快速 / 标准 / 省资源三档速度；新增维护操作「修复会话结构」，导出与官方合并都会自动把消息规整成「提问 → 回答」并合并重复回答（官方客户端对坏结构会整包解析失败）。
 
 - `v2.14.2`：README 增加项目简介；清理遗留的一次性截图脚本（含本机绝对路径），发布流程支持删除远端多余文件。
@@ -1517,6 +1514,12 @@ await relayFetch(server, '/api/v1/sync/ack', {
 
 - `v2.13.3`：**定时同步改为增量翻页**——自动拉取（增量模式）从上次同步时间往后找，翻到整页都是旧会话就停，不再每 5 分钟把上千条会话的列表完整拉一遍（约 5000 次请求/天，正是触发官方风控的典型模式）；部分列表不写入 UI 缓存，手动「刷新列表」仍是全量。
 
+- `v2.17.0`（自动抄写修复）：①`transcript.mjs` 引用 `cleanSessionTitle` 但漏了 import，导致每次抄写都抛 `ReferenceError`、会话写不进去（表现：客户端必须手动上传）；②DS 网页分支的 `mirror` 改为**先落库、再后台补网页标题**，原来「等网页标题再写」在标题接口超时时整条会话都丢；③`parseReplyDetailed` 新增 OpenAI 非流式解析（`choices[0].message.content` / `reasoning_content`），之前非流式聊天抄写只存了提问、丢了回答；④新增 `test:mirror`（5 项）与 `test:transcribe`（3 项，含流式与非流式端到端）。
+- `v2.17.0`（标题清洗）：DeepSeek 网页给 API 创建的会话生成的标题是 `日期,星期,,Web,中文\n\n首句\n\n回复开头` 这种格式。新增 `src/session-title.mjs`：剥掉元信息段、取首段内容，只有清洗过的标题才做「首句 + 回复开头」截断，普通标题原样保留。`conversationToPayload`、反代抄写（`mirror`）、`transcribe` 全部走清洗；DB v19 启动时把历史标题一次性洗掉（只改文本，不动 rev）。
+- `v2.17.0`（DS 拉取）：修复「卡在第一个」的观感与真问题。①异步首次拉取默认间隔 120 秒 → 10 秒（DB v17 迁移旧值）；②`jobView` 新增 `step` / `currentTitle` / `fileDone` / `fileTotal` / `nextInMs`，进度条能显示「下载附件 3/8」「下一条 7 秒后」；③已有任务时 `POST /api/v1/dsweb/pull` 返回 409 且带 `job` id，前端直接接上进度；④排队模式也显示进度并自动接上开始后的任务；⑤拉取请求支持 `withFiles:false` 跳过附件下载（前端加「同时下载附件」开关）。
+- `v2.17.0`（DS 网页转发）：`buildPrompt` 不再拼「用户：/助手：」标签、不再注入 `[系统]`，单轮直接发送用户原话，多轮按自然顺序用空行分隔；转发完成后按网页生成的标题抄写本地会话（轮询 3 次，拿不到才回退），不再用「第一句话」当标题。
+- `v2.17.0`（审计修复）：新增 `test/audit-test.mjs`（89 项攻击面断言）。修复：`/api/v1/system/update/apply` 未认证会 500（`auth` 未定义）→ 现在 401；超大请求体直接断连 → 先按 `content-length` 返回 413；SSRF 白名单遗漏保留域名（`localhost.localdomain`、`*.local`、`*.internal` 等）→ 一并拒绝；`/` 与 `/vendor/*` 接受任意 HTTP 方法（TRACE 返回 200）→ 只允许 GET/HEAD；下载文件名里的控制字符会进入 `Content-Disposition` → 统一清洗并同时给 ASCII 兜底与 RFC 5987 编码。清理：删除旧上游列表渲染/测试函数、未使用的 `uiIcon`/`stamp`/`bindTip` 与 8 个后端导出。
+- `v2.17.0`：**控制台精简 + 自动更新 + 单账号**。①「来源编排」改名「服务调度」，DS 账号面板改名「服务调度（反代）」并拆成「DS 账号 / 语音服务」两列；「未知模型报错」固定开启，删除开关。②「已配置的上游」顶部新增连通性检测（单项 / 一键全部）。③设置页新增程序内自动更新（下载 Release zip → 覆盖程序文件 → 自动重启），备份页支持历史备份热加载（恢复后自动重启）。④移除多用户：`/api/v1/users` 与 WebUI 账号管理删除，保留单一管理员。⑤新增「显示身份」：本机名称/头像、任一 DSH 账号、任一 DS 账号三选一，客户端通过 `relay/info` 拿到解析结果。⑥备份：手动/自动分区，自动间隔与保留份数可自定义，手动备份不限量、可重命名；令牌「吊销」改为直接删除。⑦附件压缩去掉终端输出，改为结果摘要；异步拉取并入定时拉取卡片。
 - `v2.13.2`：修复客户端在默认上游是 DS 网页账号时提示「上游地址不合法」——非聊天接口会自动落到下一个已启用的 API 上游，显式指定 DS 时返回可读的 `dsweb_chat_only`；「已配置的上游」支持停用/启用（DS 账号停用后仍可同步聊天记录，但不参与转发）；联网搜索摘要只显示「N 条结果」，不再拼接查询词；DS 限额改为按天处理（每天 01:00 重置），移除冷却时间设置。
 
 - `v2.13.1`：修复联网搜索展示成 `[object Object]`——官方 `queries` / 结果字段有时是对象或数组，抽取与前端渲染都改为安全文本；移除「聊天默认走 DS 网页账号」开关，聊天严格按「已配置的上游」顺序调用（`defaultUpstream` 也改为纯优先级排序，不再让 `is_default` 插队）。
@@ -1564,3 +1567,107 @@ await relayFetch(server, '/api/v1/sync/ack', {
 - `v2.6.8`：**多设备实时同步基础 + 一批修复**。新增 SSE 端点 `GET /api/v1/sync/stream`（`store.onChange` 订阅，写入提交后推送 `{id,rev,updatedAt,deleted,cursor}`，25s 心跳，只推本用户）。修复 `listSessionIndex` 未按 `pinned` 排序且不返回 pinned（置顶现在生效，索引接口带 `pinned` 字段）；`PATCH /web/chats/:id/pin` 支持 `{pinned:false}` 取消置顶。新增 `PATCH /web/tokens/:id` 支持 `{name}` 改名（原只支持 disabled），WebUI 令牌列表加「改名」按钮。备份列表每项标注「数据库 X + 附件 Y(共享)」，明确附件是共享镜像不按份重复。仪表盘存储占用改用统一口径（正文+附件去重），原来只显示会话正文严重低估。OCR 页数扩充字段名并加 1 页兜底。删除多处说明文案。
 - `v2.6.9`：**WebUI 大改版**。①会话管理：删除多选「完成」按钮，搜索栏下新增全选/反选/删除操作栏（不遮挡列表）；Markdown 渲染重写（标题/列表/表格/引用/行内代码/链接），内置 KaTeX 渲染数学公式（`public/vendor/katex`，离线可用，`/vendor/*` 静态路由带路径穿越防护）；AI 回复加气泡；联网搜索结果改为整块可点的卡片（标题+域名+摘要）。②数据同步页：拆成「数据存储/数据备份/数据维护/审计日志」四个 tab；存储占用加环形图与图例；维护操作改为卡片网格 + 独立危险区；审计日志页内集成导出。③新增「上游接口」页：已配置的上游（统一 DSH 账号与 API 上游，按优先级排序、上移下移、余额阈值、改名、删除）+ 登录 DSH 账号 + API 接入。DB v7 给 `upstreams`/`dsh_accounts` 加 `priority`/`min_balance`；新增 `GET /api/v1/upstreams/all`、`PATCH /api/v1/upstreams/{dsh|api}/:id/priority`、`PATCH/DELETE /api/v1/upstreams/:id`。④备份：显示相对时间、附件共享体积、新增逐份「校验」。⑤动画：tab 切换、多选栏滑入、菜单弹出/收起、列表新增项入场、分段按钮过渡。⑥WebUI 订阅 `sync/stream`，客户端新建会话时侧边栏自动置顶并播放动画。
 - `v2.6.9`（修正）：**SSE 只推给「其他设备」**。变更事件新增 `origin`（发起写入的 token id），`/api/v1/sync/stream` 会跳过与自身 token 相同的事件。语义：**发送方不收到自己刚提交的变更**——它本就知道结果，再推一次只会触发无意义的重复拉取（长对话时尤其明显）。服务端产生的变更（对话抄写、归档导入）`origin` 为空，所有设备都会收到。实现：`upsertSession` / `batchUpsert` / `upsertSessionFromServer` 全部接受 `origin` 参数，proxy 抄写时传 `auth.tokenRow.id`。**客户端无需改动**，写入结果以 HTTP 响应里的 `rev` 为准。测试：`test/sse-origin-test.mjs`。
+
+### 来源编排与 DS 独立路线（v2.16.0）
+
+**四列（`routes`）**
+
+- `chat`（文字聊天）：允许同一块积木按不同模型多次放入（`DeepSeek-Flash` / `DeepSeek-Pro` 各一块），
+  同一「积木 + 模型」只保留一份；空 `model` 视为该积木的默认（第一个）模型。
+- `files` / `search` / `speech`：没有模型维度，**每个积木只能出现一次**；重复项会被合并，`model` 一律清空。
+- DS 网页账号不进四列（`dsweb`、`dsweb_*` 一律拒绝）：它有自己的独立路线。
+- 第三方 API 仍然只承接 `chat`；`files` / `search` / `speech` 放入会被丢弃。
+
+**DS 独立路线（`dsLane`）**
+
+`GET/PUT /api/v1/upstreams/routes` 里的 `dsLane` 是 `[{ id }]` 数组，顺序即调用顺序，最多 50 项：
+
+- 元素可以是 DS 账号（`dsweb_<账号id>`）或**语音服务来源**（`官方 API / DSH 账号`，第三方不参与）。
+- DS 账号只走这条路：聊天类请求按数组顺序逐个尝试，失败/限额切下一个；**不会回落到四列**。
+- 数组里的语音来源会排在 `speech` 列之前，供这条路线自己的语音请求使用；`speech` 列仍然可独立配置。
+- `null`（字段从未写过的旧库）表示「全部 DS 账号按优先级参与」，与旧行为一致；
+  **空数组 `[]` 表示不启用 DS 网页账号**（清空路线就是这个语义）。
+- 清空 DS 路线只影响编排，不会删除账号；账号本身在「登录 DS 账号」页面删除。
+- 旧字段 `dsRows`（四列共用行号）已废弃：启动时自动迁移成 `dsLane`，四列里残留的 `dsweb*` 条目会被清理。
+
+### 单账号与展示身份（v2.17.0）
+
+- **多用户已下线**：只保留初始化时创建的管理员。`/api/v1/users` 系列接口移除，WebUI「个人资料 → 账号管理」删除；
+  `users` 表与 `user_id` 字段保留（历史数据与单账号查询仍需要）。
+- **显示身份** `GET/PUT /api/v1/identity`：`{ source, name, avatar }`，source 可为
+  `local`（本机名称 + 头像地址）、`dsh:<id>`（DSH 账号昵称/头像）、`dsweb:<id>`（DS 网页账号备注名，无头像）。
+  WebUI 顶栏与客户端拿到的是解析后的结果。
+- `GET /api/v1/relay/info` 新增 `displayName` 与 `avatar`；`relay/info` 保持匿名可访问，
+  身份按单一管理员解析。`/api/v1/auth/me` 与 `/web/state` 的 `user` 也带这两个字段。
+
+### 连通性检测（v2.17.0）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/v1/upstreams/probe` | 检测一个来源，body `{ id }`；`id` 可以是上游 id 或 `dsh:<账号id>` |
+| `POST` | `/api/v1/upstreams/probe-all` | 串行检测全部来源，返回 `{ results, ok, failed }` |
+
+探活方式：DS 网页账号拉一页会话列表（能识别令牌失效/限额），DSH 刷新账号信息，官方 API 查 `/user/balance`，
+第三方/自建网关 `GET {base_url}/models`。
+
+### 自动更新（v2.17.0）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/v1/system/update/apply` | 下载 GitHub Release 的 zip → 校验版本 → 备份当前文件 → 覆盖 → 自动重启 |
+| `GET` | `/api/v1/system/update/apply` | 更新进度 `{ status, message, progress, current, target }` |
+
+- 只覆盖 `src / public / scripts / docs / test`、`package.json`、启动脚本；不触碰 `data`、`backups`、`node_modules`
+- 覆盖前把当前程序复制到 `data/updates/backup-<版本>-<时间>/`
+- 重启由 `scripts/relaunch.mjs` 完成：等旧进程退出 →（可选）替换数据库 → 用相同 cwd/env 拉起 `src/server.mjs`
+- 失败会停在 `status: "error"` 并保留原文件，不影响正在运行的服务
+
+### 备份（v2.17.0）
+
+- 手动备份文件名 `manual-*.db`，**不受自动保留份数限制**，只能手动删除；自动备份 `backup-*.db`
+- `GET /api/v1/backups` 返回 `manual` 标记、`label`（重命名后的显示名）、`policy`
+- `POST /api/v1/backups` 创建手动备份，body 可带 `{ label }`
+- `PATCH /api/v1/backups/:name` 重命名（只改显示名，不动文件名）
+- `PUT /api/v1/backups/policy` `{ enabled, intervalHours(1-720), keep(1-365) }`；清理只针对自动备份
+- `POST /api/v1/backups/:name/restore` 校验完整性后替换数据库并重启（期间服务中断数秒，先另存 `pre-restore-*.db`）
+
+### 严格模型（v2.17.0）
+
+「未知模型报错」固定开启，开关已删除：请求的模型没有对应积木配置时返回 `400 model_not_found`。
+`默认`/空模型不参与严格校验，按列顺序取第一块。第三方积木按「模型目录」匹配，目录里的模型都可以直接请求。
+
+### 模型命名（全链路统一）
+
+对外只用两个规范名：`DeepSeek-Flash` / `DeepSeek-Pro`。
+
+| 位置 | 取值 |
+| --- | --- |
+| `GET /v1/models` | `默认` + 该用户「文字聊天」列配置的模型（去重） |
+| WebUI、调用日志 | `DeepSeek-Flash` / `DeepSeek-Pro` |
+| 发往官方上游（DSH / DS API） | `deepseek-flash` / `deepseek-v4-pro` |
+| 第三方 API | 原样透传配置的模型名 |
+
+- 请求里的 `默认`、空值或任何别名（`deepseek-chat`、`DeepSeek-V4.1-Flash`、`deepseek-v4-pro` …）都会先归一，再按「文字聊天」列顺序匹配来源。
+- 匹配不到时按列顺序回落；开启「未知模型报错」则返回 `400 model_not_found`。
+- DS 网页账号固定 `DeepSeek-Chat`（请求体与调用日志都写这个值）。
+- 上游改名只需改 `src/upstream-model.mjs` 的 `UPSTREAM_OFFICIAL` 与 `ALIASES` 两张表。
+- 改写请求体后会同步 `content-length`，否则上游会等待剩余字节直到超时。
+
+### 官方 API 余额刷新
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET/PUT` | `/api/v1/upstreams/refresh-settings` | `{settings:{enabled,intervalSec,afterCall}}`，间隔 60–86400 秒（默认 3600） |
+| `POST` | `/api/v1/upstreams/balance/refresh-all` | 立即刷新全部官方 API，返回 `{total,ok,failed}` |
+| `POST` | `/api/v1/upstreams/:id/balance` | 单个上游查余额（已有） |
+
+只刷新「官方 API」来源（排除 `dsweb` 与 `thirdparty`），查询 `GET {base_url}/user/balance`。
+定时器每 30 秒检查一次；`afterCall` 为真时调用结束 1.5 秒后刷新该上游，同一上游 60 秒内不重复。
+
+### DS 网页账号独立路线（v2.16.0）
+
+- 四列编排只保留文字聊天 / 文件解析 / 网页搜索；DS 网页账号从列里移出，在「已配置的上游 → DS 账号」里单独编排。
+- DS 面板是一条**独立路线**：可以自由组合「DS 账号积木」与「语音服务积木」，顺序即调用顺序。
+- DS 账号的模型统一为 `DeepSeek-Chat`：客户端 `/v1/models` 在路线里存在可用账号时返回它，请求该模型即走 DS 网页链路。
+- 路线顺序存 `dsLane`；从未配置时视为全部账号参与，配置过（含空数组）就严格按列表执行。
+- 过期字段 `dsRows` 会在启动时迁移并删除；`upstream_routes` 里残留的 `dsweb*` 条目也会被清理。

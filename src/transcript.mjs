@@ -11,6 +11,7 @@
  * 其中 user 消息为 { role:'user', content, files:[] }，
  * assistant 消息为 { role:'assistant', blocks:[{type:'text',text}], status:'done' }。
  */
+import { cleanSessionTitle } from './session-title.mjs'
 
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,64}$/
 
@@ -128,16 +129,28 @@ export const parseRequestMessages = (bodyText, attachmentMap = null) => {
 export const parseReplyDetailed = (raw) => {
   if (!raw) return { text: '', thinking: '' }
   const trimmed = raw.trim()
-  // 非流式：整体就是一个 JSON 对象（多行说明是逐帧拼接，走下面的行解析）
-  if (trimmed.startsWith('{') && !trimmed.includes('data:') && !trimmed.includes('\n')) {
+  // 非流式：整体就是一个 JSON 对象（能否整体 parse 成功才判断，不能靠有没有换行）
+  if (trimmed.startsWith('{') && !trimmed.includes('data:')) {
     try {
       const body = JSON.parse(trimmed)
+      // OpenAI 兼容：choices[0].message.content / reasoning_content
+      const choice = body?.choices?.[0]?.message
+      if (choice) {
+        const text = typeof choice.content === 'string' ? choice.content : flattenContent(choice.content)
+        const thinking = typeof choice.reasoning_content === 'string' ? choice.reasoning_content : ''
+        if (text || thinking) return { text, thinking }
+      }
+      // Anthropic：content 块数组
       const blocks = Array.isArray(body?.content) ? body.content : []
-      const thinking = blocks
-        .filter((b) => b?.type === 'thinking' || b?.type === 'reasoning')
-        .map((b) => (typeof b.thinking === 'string' ? b.thinking : typeof b.text === 'string' ? b.text : ''))
-        .join('')
-      return { text: flattenContent(body?.content), thinking }
+      if (blocks.length) {
+        const thinking = blocks
+          .filter((b) => b?.type === 'thinking' || b?.type === 'reasoning')
+          .map((b) => (typeof b.thinking === 'string' ? b.thinking : typeof b.text === 'string' ? b.text : ''))
+          .join('')
+        return { text: flattenContent(blocks), thinking }
+      }
+      // 直接返回 { content: '...' } 的自建网关
+      if (typeof body?.content === 'string') return { text: body.content, thinking: '' }
     } catch {
       /* 落到下面的流式解析 */
     }
@@ -170,7 +183,6 @@ export const parseReplyDetailed = (raw) => {
 }
 
 /** 只要正文的便捷包装 */
-export const parseAssistantReply = (raw) => parseReplyDetailed(raw).text
 
 const shortId = (seed) => {
   let hash = 0
@@ -257,7 +269,7 @@ export const transcribe = (store, { userId, sessionId, messages, reply, thinking
 
   const payload = {
     id: sessionId,
-    title: title || titleFrom(messages),
+    title: cleanSessionTitle(title) || titleFrom(messages),
     createdAt: current ? Number(current.created_at ?? now) : now,
     updatedAt: now,
     messages: history,

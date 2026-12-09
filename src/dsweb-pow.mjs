@@ -125,4 +125,3 @@ export const solveChallenge = async (challenge) => {
   return Buffer.from(JSON.stringify(payload)).toString('base64')
 }
 
-export const powInfo = () => ({ source: wasmSource, cached: existsSync(WASM_CACHE()) })

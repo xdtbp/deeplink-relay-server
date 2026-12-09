@@ -29,7 +29,7 @@ if (Test-Path -LiteralPath $pidFile) {
 $port = 8443
 $envFile = Join-Path $Root '.env'
 if (Test-Path -LiteralPath $envFile) {
-  foreach ($line in Get-Content -LiteralPath $envFile) {
+  foreach ($line in Get-Content -LiteralPath $envFile -Encoding UTF8) {
     if ($line -match '^\s*RELAY_PORT\s*=\s*(\d+)\s*$') { $port = [int]$Matches[1] }
   }
 }

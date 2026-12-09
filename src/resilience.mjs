@@ -95,8 +95,6 @@ export const breakerFor = (upstreamId) => {
   return breaker
 }
 
-export const allBreakers = () =>
-  Object.fromEntries([...breakers.entries()].map(([key, breaker]) => [key, breaker.snapshot()]))
 
 /** 上游错误是否值得重试 / 计入熔断 */
 export const isRetryableUpstreamError = (error) => {

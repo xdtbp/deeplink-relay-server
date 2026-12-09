@@ -12,6 +12,7 @@
  */
 import { config } from './config.mjs'
 import { normalizeMessages } from './session-shape.mjs'
+import { cleanSessionTitle } from './session-title.mjs'
 
 const normalizeTime = (value) => {
   const n = Number(value)
@@ -23,7 +24,7 @@ const normalizeTime = (value) => {
   return n < 1e12 ? n * 1000 : n
 }
 
-const QUOTA_RE = /(限额|上限|额度|次数|频率|过于频繁|稍后再试|rate.?limit|too many|quota|exceeded)/i
+const QUOTA_RE = /(限额|上限|额度|次数|频率|过于频繁|稍后再试|rate.?limit|too many|quota|exceeded|server is busy|usage limit|limit reached|insufficient)/i
 const failure = (message, status = 0, code = '') => {
   const error = Object.assign(new Error(message), { status, code })
   if (status === 429 || QUOTA_RE.test(String(message))) error.quota = true
@@ -306,9 +307,12 @@ export const conversationToPayload = (detail) => {
   }
 
   const createdAt = normalizeTime(session.inserted_at) || normalizeTime(messages[0]?.createdAt) || Date.now()
+  // 网页给 API 会话生成的标题带「日期,星期,,Web,中文」前缀，这里剥掉再用首句兜底
+  const firstUser = messages.find((message) => message.role === 'user')
+  const title = cleanSessionTitle(session.title, String(firstUser?.content ?? '').slice(0, 60) || '官方会话')
   return {
     id: String(session.id ?? ''),
-    title: String(session.title ?? '').slice(0, 255) || '官方会话',
+    title: title.slice(0, 255) || '官方会话',
     pinned: Boolean(session.pinned),
     createdAt,
     updatedAt: normalizeTime(session.updated_at) || createdAt,
@@ -329,6 +333,7 @@ export const probeQuota = async (token) => {
       },
       signal: AbortSignal.timeout(8000),
     })
+    if (res.status === 401 || res.status === 403) return { limited: false, unauthorized: true, status: res.status }
     if (res.status === 429) return { limited: true, reason: 'HTTP 429' }
     const text = await res.text()
     if (/"quota_exceeded"\s*:\s*(true|1)/i.test(text)) return { limited: true, reason: 'quota_exceeded' }

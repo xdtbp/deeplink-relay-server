@@ -172,9 +172,27 @@ export const json = (req, res, status, body, extra = {}) => {
   res.end(text)
 }
 
-/** 统一错误结构：error 是给人看的字符串（兼容旧客户端），code 给程序判断 */
+/**
+ * 统一错误结构：
+ *  - 默认 { error: "文案", code }（兼容旧客户端）
+ *  - /messages（Anthropic 协议）返回 { type:"error", error:{type,message,code} }，
+ *    否则 SDK 解析失败，客户端只会显示笼统的「服务器繁忙」
+ */
 export const fail = (req, res, status, code, message, details) => {
-  const body = { error: message, code }
+  const target = String(req?.url ?? '')
+  const anthropic = /\/messages(\?|$)/.test(target)
+  const body = anthropic
+    ? {
+        type: 'error',
+        error: {
+          type: status === 429 ? 'rate_limit_error' : status >= 500 ? 'overloaded_error' : 'invalid_request_error',
+          message,
+          code,
+        },
+        // 顶层也留一份，方便只读 code 的调用方
+        code,
+      }
+    : { error: message, code }
   if (details !== undefined) body.details = details
   json(req, res, status, body)
 }
@@ -215,8 +233,14 @@ export class HttpError extends Error {
 }
 
 /** 读取请求体并强制上限；超限立刻断开，避免把内存吃满 */
-export const readBody = (req, limit) =>
-  new Promise((resolve, reject) => {
+export const readBody = (req, limit) => {
+  // 客户端声明了长度且超限：先给 413，别把内存与连接都耗掉
+  const declared = Number(req.headers['content-length'] ?? 0)
+  if (Number.isFinite(declared) && declared > limit) {
+    req.resume()
+    return Promise.reject(new HttpError(413, 'payload_too_large', `请求体超过上限（${limit} 字节）`))
+  }
+  return new Promise((resolve, reject) => {
     const chunks = []
     let size = 0
     let done = false
@@ -238,6 +262,7 @@ export const readBody = (req, limit) =>
     req.on('error', (error) => settle(reject, error))
     req.on('aborted', () => settle(reject, new HttpError(400, 'request_aborted', '请求已中断')))
   })
+}
 
 export const readJson = async (req, limit = config.maxBody.json) => {
   const buffer = await readBody(req, limit)

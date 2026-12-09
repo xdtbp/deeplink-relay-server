@@ -228,7 +228,7 @@ try {
   })
 
   const asyncDefault = await call('/api/v1/dsweb/async')
-  await check('异步拉取默认 120 秒', () => assert.equal(asyncDefault.data.intervalSec, 120))
+  await check('异步拉取默认 1 秒', () => assert.equal(asyncDefault.data.intervalSec, 1))
 
   const status = await call('/api/v1/dsweb/status')
   await check('状态显示已连接并带账号', () => {

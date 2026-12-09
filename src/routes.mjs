@@ -27,15 +27,22 @@ import {
   setSessionCookie,
   clearSessionCookie,
 } from './auth.mjs'
-import { handleProxy, assertSafeUpstream } from './proxy.mjs'
+import { handleProxy, assertSafeUpstream, dsLaneEnabled } from './proxy.mjs'
 import { importArchive, openZipFile, listSessionEntries } from './archive-import.mjs'
 import { describeSettings, writeSetting, readSetting, retentionPolicy, resetSettings } from './settings.mjs'
 import { cachedSessionText, collectSessionText, matchSession, tokenizeQuery } from './search.mjs'
 import { checkForUpdate } from './update.mjs'
+import { relaunch } from './restart.mjs'
+import { applyUpdate, updateState } from './self-update.mjs'
+import { probeTarget } from './connectivity.mjs'
+import { readIdentitySettings, writeIdentitySettings, resolveIdentity, resolvePublicIdentity, identityOptions } from './identity.mjs'
 import { handleSyncExport } from './export.mjs'
 import { handleDeepSeekExport } from './export-deepseek.mjs'
 import { handleDsWeb } from './dsweb-routes.mjs'
 import { repairSessions } from './session-repair.mjs'
+import { readDshRefresh, writeDshRefresh } from './dsh-balance.mjs'
+import { readUpstreamRefresh, writeUpstreamRefresh, checkUpstreamBalance, refreshAllUpstreams } from './upstream-balance.mjs'
+import { chatModelList, canonicalModel, modelsOfBlock } from './upstream-model.mjs'
 import { PRESETS, SPEEDS, resolveOptions, detectFfmpeg, scanCandidates, startCompress, compressJob, cancelCompress, listAttachmentBackups } from './blob-compress.mjs'
 import {
   startLogin,
@@ -106,10 +113,21 @@ const RANGES = {
   '30d': { key: '30d', spanMs: 30 * 86_400_000, bucketMs: 30 * 3_600_000, buckets: 30, label: mmdd },
 }
 
+const parseModels = (raw) => {
+  try {
+    const list = JSON.parse(raw || '[]')
+    return Array.isArray(list) ? list.filter((x) => typeof x === 'string' && x.trim()).slice(0, 30) : []
+  } catch {
+    return []
+  }
+}
+
 const upstreamView = (row) => ({
   id: row.id,
   name: row.name,
   kind: row.kind,
+  models: parseModels(row.models),
+  protocol: row.protocol || 'openai',
   baseUrl: row.base_url,
   enabled: Boolean(row.enabled),
   isDefault: Boolean(row.is_default),
@@ -121,22 +139,6 @@ const accountView = (row) => publicAccount(row)
 const asMoney = (value) => {
   const n = Number(value)
   return Number.isFinite(n) ? n : null
-}
-
-/** DeepSeek 兼容余额返回：优先 balance_infos 里的 CNY，其次第一条；再退到顶层 balance 字段 */
-const balanceFromUpstreamPayload = (payload) => {
-  const root = payload?.data && typeof payload.data === 'object' ? payload.data : payload
-  const infos = Array.isArray(root?.balance_infos) ? root.balance_infos : []
-  const picked = infos.find((item) => String(item?.currency || '').toUpperCase() === 'CNY') || infos[0] || null
-  const raw = picked
-    ? (picked.total_balance ?? picked.balance ?? picked.totalBalance)
-    : (root?.balance ?? root?.total_balance ?? root?.totalBalance)
-  const balance = asMoney(raw)
-  if (balance === null) return null
-  return {
-    balance,
-    currency: String(picked?.currency ?? root?.currency ?? 'CNY').toUpperCase() || 'CNY',
-  }
 }
 
 /** DSH 账号的余额在 profile.balance/bonus 里；统一映射成和 API 上游相同的展示字段 */
@@ -236,11 +238,14 @@ const authRoutes = async (req, res, url, ctx) => {
   if (!takeApiBudget(req, res, ctx, auth)) return
 
   if (url.pathname === '/api/v1/auth/me') {
+    const identity = resolveIdentity(store, auth.user.id)
     json(req, res, 200, {
       user: {
         id: auth.user.id,
         username: auth.user.username,
         isAdmin: Boolean(auth.user.is_admin),
+        displayName: identity.name,
+        avatar: identity.avatar,
       },
       token: {
         id: auth.tokenRow.id,
@@ -811,9 +816,11 @@ const upstreamRoutes = async (req, res, url, ctx, auth) => {
           limitedReason: dsAccount?.limited_reason ?? '',
           priority: Number(row.priority ?? 100),
           minBalance: Number(row.min_balance ?? 0),
-          // DSH 账号的 status 为 ok/expired/error；只有明确的失效状态才算停用
+          models: parseModels(row.models),
+          protocol: row.protocol || 'openai',
+          // DSH 账号：显式停用，或状态已失效
           enabled: row.source === 'dsh'
-            ? !['expired', 'error', 'invalid', 'revoked'].includes(String(row.status || ''))
+            ? (!row.disabled && !['expired', 'error', 'invalid', 'revoked'].includes(String(row.status || '')))
             : Boolean(row.enabled),
           isDefault: Boolean(row.is_default),
           baseUrl: row.base_url || '',
@@ -827,6 +834,41 @@ const upstreamRoutes = async (req, res, url, ctx, auth) => {
         }
       }),
       policy: '按优先级从上到下调用；余额低于阈值时跳过（API 上游需先刷新余额缓存）',
+    })
+    return
+  }
+
+  /** 连通性检测：单个 / 全部（串行，避免同时打满上游） */
+  if (url.pathname === '/api/v1/upstreams/probe' && req.method === 'POST') {
+    if (!guardAdmin(req, res, auth)) return
+    const body = await readJson(req, config.maxBody.json)
+    const id = String(body?.id ?? '').trim()
+    if (!id) {
+      fail(req, res, 400, 'invalid_request', '缺少要检测的来源')
+      return
+    }
+    const result = await probeTarget(store, auth.user.id, id)
+    json(req, res, 200, { result })
+    return
+  }
+
+  if (url.pathname === '/api/v1/upstreams/probe-all' && req.method === 'POST') {
+    if (!guardAdmin(req, res, auth)) return
+    const blocks = store.listAllUpstreams(auth.user.id)
+    const queue = blocks.map((row) => (row.source === 'dsh' ? 'dsh:' + row.id : row.id))
+    const results = []
+    // 并发 3：串行会让 4 个来源等上 30 秒，全并发又容易触发上游风控
+    const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
+      while (queue.length) {
+        const id = queue.shift()
+        results.push(await probeTarget(store, auth.user.id, id))
+      }
+    })
+    await Promise.all(workers)
+    json(req, res, 200, {
+      results,
+      ok: results.filter((item) => item.ok).length,
+      failed: results.filter((item) => !item.ok).length,
     })
     return
   }
@@ -849,48 +891,21 @@ const upstreamRoutes = async (req, res, url, ctx, auth) => {
     return
   }
 
-  /** 改上游名称 / 启停（API 上游）；DSH 账号走 /api/v1/dsh/accounts/:id */
+  /** 删除上游（含 DS 网页账号）；改名/启停/Key 等更新统一走下面的完整 PATCH/PUT 实现，避免两处分叉 */
   const upSingle = /^\/api\/v1\/upstreams\/([^/]+)$/.exec(url.pathname)
-  if (upSingle && (req.method === 'PATCH' || req.method === 'DELETE')) {
+  if (upSingle && req.method === 'DELETE') {
     if (!guardAdmin(req, res, auth)) return
     const id = decodeURIComponent(upSingle[1])
     const current = store.getUpstream(id)
-    if (req.method === 'DELETE') {
-      const removed = current?.kind === 'dsweb'
-        ? store.deleteDsWebAccount(auth.user.id, String(id).replace(/^dsweb_/, ''))
-        : store.deleteUpstream(id)
-      if (!removed) {
-        fail(req, res, 404, 'not_found', '上游不存在')
-        return
-      }
-      store.audit(auth.user.id, 'upstream.delete', id, '', clientIp(req))
-      json(req, res, 200, { ok: true })
-      return
-    }
-    const body = await readJson(req, config.maxBody.json)
-    const patch = {}
-    if (body.name !== undefined) {
-      const name = String(body.name).trim().slice(0, 40)
-      if (!name) {
-        fail(req, res, 400, 'invalid_name', '名称不能为空')
-        return
-      }
-      patch.name = name
-    }
-    if (body.enabled !== undefined) patch.enabled = Boolean(body.enabled)
-    if (body.isDefault !== undefined) patch.isDefault = Boolean(body.isDefault)
-    const updated = store.updateUpstream(id, patch)
-    if (!updated) {
+    const removed = current?.kind === 'dsweb'
+      ? store.deleteDsWebAccount(auth.user.id, String(id).replace(/^dsweb_/, ''))
+      : store.deleteUpstream(id)
+    if (!removed) {
       fail(req, res, 404, 'not_found', '上游不存在')
       return
     }
-    if (current?.kind === 'dsweb' && patch.name) {
-      // DS 网页上游的名字就是账号备注，两边保持一致
-      store.updateDsWebAccount(auth.user.id, String(id).replace(/^dsweb_/, ''), { label: patch.name })
-    }
-    store.audit(auth.user.id, 'upstream.update', id, JSON.stringify(patch).slice(0, 80), clientIp(req))
-    // 兼容旧客户端：PATCH 的响应要带回更新后的上游视图
-    json(req, res, 200, { ok: true, upstream: upstreamView(store.getUpstream(id)) })
+    store.audit(auth.user.id, 'upstream.delete', id, current?.name ?? '', clientIp(req))
+    json(req, res, 200, { ok: true })
     return
   }
 
@@ -913,33 +928,41 @@ const upstreamRoutes = async (req, res, url, ctx, auth) => {
     }
     try {
       await assertSafeUpstream(row.base_url)
-      const response = await fetch(`${row.base_url.replace(/\/+$/, '')}/user/balance`, {
-        method: 'GET',
-        headers: { authorization: `Bearer ${key}`, 'x-api-key': key },
-        signal: AbortSignal.timeout(8000),
-      })
-      const text = await response.text()
-      let payload
-      try {
-        payload = JSON.parse(text)
-      } catch {
-        throw new HttpError(502, 'upstream_error', `余额接口返回非 JSON（HTTP ${response.status}）`)
-      }
-      if (!response.ok) {
-        throw new HttpError(502, 'upstream_error', `余额接口 HTTP ${response.status}：${text.slice(0, 120)}`)
-      }
-      const money = balanceFromUpstreamPayload(payload)
-      if (!money) throw new HttpError(502, 'upstream_error', '余额接口返回无法识别')
-      store.setUpstreamBalance(row.id, { balance: money.balance, currency: money.currency, error: '' })
+      const money = await checkUpstreamBalance(store, row)
       store.audit(auth.user.id, 'upstream.balance', row.id, `${money.currency} ${money.balance}`, clientIp(req))
       json(req, res, 200, { ok: true, balance: money.balance, currency: money.currency, checkedAt: Date.now() })
       return
     } catch (error) {
       store.setUpstreamBalance(row.id, { error: error.message })
-      const status = error instanceof HttpError ? error.status : 502
+      const status = error.status ?? (error instanceof HttpError ? error.status : 502)
       fail(req, res, status, error.code || 'upstream_error', error.message)
       return
     }
+  }
+
+  /** 官方 API 余额刷新设置（定时 / 调用后） */
+  if (url.pathname === '/api/v1/upstreams/refresh-settings') {
+    if (!guardAdmin(req, res, auth)) return
+    if (req.method === 'GET') {
+      json(req, res, 200, { settings: readUpstreamRefresh(store) })
+      return
+    }
+    if (req.method === 'PUT') {
+      const body = await readJson(req, config.maxBody.json)
+      const settings = writeUpstreamRefresh(store, body ?? {})
+      store.audit(auth.user.id, 'upstream.refresh_settings', '', JSON.stringify(settings), clientIp(req))
+      json(req, res, 200, { settings })
+      return
+    }
+  }
+
+  /** 立即刷新全部官方 API 余额 */
+  if (url.pathname === '/api/v1/upstreams/balance/refresh-all' && req.method === 'POST') {
+    if (!guardAdmin(req, res, auth)) return
+    const result = await refreshAllUpstreams(store)
+    store.audit(auth.user.id, 'upstream.balance_all', '', `${result.ok}/${result.total}`, clientIp(req))
+    json(req, res, 200, result)
+    return
   }
 
   if (url.pathname === '/api/v1/upstreams' && req.method === 'POST') {
@@ -959,13 +982,108 @@ const upstreamRoutes = async (req, res, url, ctx, auth) => {
     const id = store.createUpstream({
       name,
       baseUrl,
-      kind: String(body.kind ?? 'deepseek').slice(0, 20),
+      kind: ['deepseek', 'api', 'thirdparty'].includes(String(body.kind ?? '')) ? String(body.kind) : 'api',
+      models: Array.isArray(body.models) ? body.models.filter((x) => typeof x === 'string').map((x) => x.trim().slice(0, 80)).filter(Boolean) : [],
+      protocol: body.protocol === 'anthropic' ? 'anthropic' : 'openai',
       apiKey: String(body.apiKey ?? '').trim(),
       isDefault: Boolean(body.isDefault) || store.listUpstreams().length === 0,
     })
     store.audit(auth.user.id, 'upstream.create', id, name, clientIp(req))
     json(req, res, 201, { upstream: upstreamView(store.getUpstream(id)) })
     return
+  }
+
+  /**
+   * 来源编排：四列（chat/files/search/speech）+ DS 独立路线（dsLane）。
+   * - chat 列按「积木 + 模型」去重，同一块积木的不同模型可以多次放入；
+   * - 其余三列每个积木只能出现一次（没有模型维度）；
+   * - DS 账号不进四列，走 dsLane（可放 DS 账号积木与语音服务积木）。
+   */
+  if (url.pathname === '/api/v1/upstreams/routes') {
+    if (!guardAdmin(req, res, auth)) return
+    if (req.method === 'GET') {
+      json(req, res, 200, {
+        routes: store.listUpstreamRoutes(auth.user.id),
+        dsLane: store.getUpstreamDsLane(auth.user.id),
+      })
+      return
+    }
+    if (req.method === 'PUT') {
+      const body = await readJson(req, config.maxBody.json)
+      const input = body?.routes && typeof body.routes === 'object' ? body.routes : {}
+      const dshIds = new Set(store.listDsh(auth.user.id).map((row) => row.id))
+      const upstreams = store.listUpstreams()
+      const upstreamIds = new Set(upstreams.map((row) => row.id))
+      const byId = new Map(upstreams.map((row) => [row.id, row]))
+      const kindOf = (id) => {
+        if (id.startsWith('dsh:')) return 'deepseek'
+        return String(byId.get(id)?.kind ?? '')
+      }
+      const routes = {}
+      for (const capability of ['chat', 'files', 'search', 'speech']) {
+        const list = Array.isArray(input[capability]) ? input[capability] : []
+        const seen = new Set()
+        routes[capability] = []
+        for (const raw of list) {
+          const id = (typeof raw === 'string' ? raw : String(raw?.id ?? '')).slice(0, 80)
+          if (!id) continue
+          // DS 网页账号走独立路线，任何一列都不接受
+          if (id === 'dsweb' || id.startsWith('dsweb_')) continue
+          if (id.startsWith('dsh:')) {
+            if (!dshIds.has(id.slice(4))) continue
+          } else if (!upstreamIds.has(id)) {
+            continue
+          }
+          const kind = kindOf(id)
+          // 第三方只承接文字聊天：放进其它列不会生效，直接拒绝，避免配置看起来成立
+          if (kind === 'thirdparty' && capability !== 'chat') continue
+          let model = (typeof raw === 'string' ? '' : String(raw?.model ?? '')).slice(0, 100)
+          // 非聊天列没有模型维度；同一积木在同一列只能出现一次
+          if (capability !== 'chat') model = ''
+          // 空 model 表示「默认模型」，归一到该积木的首个模型后再去重
+          const block = id.startsWith('dsh:') ? null : byId.get(id)
+          const defaultName = block ? modelsOfBlock(block)[0] || 'DeepSeek-Flash' : 'DeepSeek-Flash'
+          const dedupKey = capability === 'chat'
+            ? id + '\u0000' + canonicalModel(model || defaultName)
+            : id
+          if (seen.has(dedupKey)) continue
+          seen.add(dedupKey)
+          routes[capability].push({ id, model })
+          if (routes[capability].length >= 50) break
+        }
+      }
+      store.saveUpstreamRoutes(auth.user.id, routes)
+
+      // DS 独立路线：DS 账号积木 + 语音服务积木，顺序即调用顺序
+      let dsLane = store.getUpstreamDsLane(auth.user.id)
+      if (Array.isArray(body?.dsLane)) {
+        const dsIds = new Set(upstreams.filter((row) => row.kind === 'dsweb').map((row) => row.id))
+        const clean = []
+        for (const raw of body.dsLane) {
+          const id = String((raw && typeof raw === 'object' ? raw.id : raw) ?? '').slice(0, 80)
+          if (!id || clean.includes(id)) continue
+          if (dsIds.has(id)) {
+            clean.push(id)
+          } else if (id.startsWith('dsh:')) {
+            if (!dshIds.has(id.slice(4))) continue
+            clean.push(id)
+          } else if (byId.has(id) && byId.get(id).kind !== 'thirdparty') {
+            // 语音服务积木：第三方只有文字聊天，不参与
+            clean.push(id)
+          }
+          if (clean.length >= 50) break
+        }
+        dsLane = store.saveUpstreamDsLane(auth.user.id, clean)
+      }
+      store.audit(auth.user.id, 'upstream.routes', '', JSON.stringify(Object.fromEntries(
+        Object.entries(routes).map(([key, list]) => [key, list.length])
+      )), clientIp(req))
+      json(req, res, 200, {
+        routes,
+        dsLane,
+      })
+      return
+    }
   }
 
   const match = url.pathname.match(/^\/api\/v1\/upstreams\/([^/]+)(?:\/(test))?$/)
@@ -1016,8 +1134,9 @@ const upstreamRoutes = async (req, res, url, ctx, auth) => {
     if (req.method === 'PATCH' || req.method === 'PUT') {
       if (!guardAdmin(req, res, auth)) return
       const body = await readJson(req, config.maxBody.json)
+      const patch = {}
       if (body.name !== undefined) {
-        const name = String(body.name).trim()
+        const name = String(body.name).trim().slice(0, 40)
         if (!/^[\w.\-\u4e00-\u9fa5 ]{1,40}$/.test(name)) {
           fail(req, res, 400, 'invalid_name', '名称不合法')
           return
@@ -1027,27 +1146,35 @@ const upstreamRoutes = async (req, res, url, ctx, auth) => {
           fail(req, res, 409, 'name_taken', '名称已存在')
           return
         }
+        patch.name = name
       }
       if (body.baseUrl !== undefined) {
-        await assertSafeUpstream(String(body.baseUrl).trim().replace(/\/+$/, ''))
+        const baseUrl = String(body.baseUrl).trim().replace(/\/+$/, '')
+        await assertSafeUpstream(baseUrl)
+        patch.baseUrl = baseUrl
       }
-      store.updateUpstream(id, {
-        name: body.name !== undefined ? String(body.name).trim() : undefined,
-        baseUrl: body.baseUrl !== undefined ? String(body.baseUrl).trim().replace(/\/+$/, '') : undefined,
-        kind: body.kind !== undefined ? String(body.kind).slice(0, 20) : undefined,
-        apiKey: body.apiKey !== undefined ? String(body.apiKey).trim() : undefined,
-        enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
-        isDefault: Boolean(body.isDefault),
-      })
-      store.audit(auth.user.id, 'upstream.update', id, '', clientIp(req))
-      json(req, res, 200, { upstream: upstreamView(store.getUpstream(id)) })
-      return
-    }
-    if (req.method === 'DELETE') {
-      if (!guardAdmin(req, res, auth)) return
-      store.deleteUpstream(id)
-      store.audit(auth.user.id, 'upstream.delete', id, row.name, clientIp(req))
-      json(req, res, 200, { ok: true })
+      if (body.kind !== undefined) patch.kind = String(body.kind).slice(0, 20)
+      if (body.enabled !== undefined) patch.enabled = Boolean(body.enabled)
+      if (body.isDefault !== undefined) patch.isDefault = Boolean(body.isDefault)
+      if (body.models !== undefined) {
+        patch.models = Array.isArray(body.models)
+          ? body.models.filter((x) => typeof x === 'string').map((x) => x.trim().slice(0, 80)).filter(Boolean)
+          : []
+      }
+      if (body.protocol !== undefined) patch.protocol = body.protocol === 'anthropic' ? 'anthropic' : 'openai'
+      if (body.apiKey !== undefined) patch.apiKey = String(body.apiKey).trim()
+      const updated = store.updateUpstream(id, patch)
+      if (!updated) {
+        fail(req, res, 404, 'not_found', '上游不存在')
+        return
+      }
+      if (row.kind === 'dsweb' && patch.name) {
+        // DS 网页上游的名字就是账号备注，两边保持一致
+        store.updateDsWebAccount(auth.user.id, String(id).replace(/^dsweb_/, ''), { label: patch.name })
+      }
+      store.audit(auth.user.id, 'upstream.update', id, JSON.stringify(patch).slice(0, 80), clientIp(req))
+      // 兼容旧客户端：PATCH 的响应要带回更新后的上游视图
+      json(req, res, 200, { ok: true, upstream: upstreamView(store.getUpstream(id)) })
       return
     }
   }
@@ -1060,6 +1187,21 @@ const upstreamRoutes = async (req, res, url, ctx, auth) => {
 const dshRoutes = async (req, res, url, ctx, auth) => {
   const { store } = ctx
   const user = auth.user
+
+  if (url.pathname === '/api/v1/dsh/refresh-settings') {
+    if (!guardAdmin(req, res, auth)) return
+    if (req.method === 'GET') {
+      json(req, res, 200, { settings: readDshRefresh(store) })
+      return
+    }
+    if (req.method === 'PUT') {
+      const body = await readJson(req, config.maxBody.json)
+      const settings = writeDshRefresh(store, body ?? {})
+      store.audit(auth.user.id, 'dsh.refresh_settings', '', JSON.stringify(settings), clientIp(req))
+      json(req, res, 200, { settings })
+      return
+    }
+  }
 
   if (url.pathname === '/api/v1/dsh/accounts' && req.method === 'GET') {
     json(req, res, 200, { accounts: store.listDsh(user.id).map(accountView) })
@@ -1114,6 +1256,7 @@ const dshRoutes = async (req, res, url, ctx, auth) => {
       const patch = {}
       if (body.name !== undefined) patch.name = String(body.name).trim().slice(0, 60)
       if (body.isDefault !== undefined) patch.isDefault = Boolean(body.isDefault)
+      if (body.disabled !== undefined) patch.disabled = Boolean(body.disabled)
       store.updateDsh(user.id, id, patch)
       store.audit(user.id, 'dsh.update', id, '', clientIp(req))
       json(req, res, 200, { account: accountView(store.getDsh(user.id, id)) })
@@ -1132,45 +1275,80 @@ const dshRoutes = async (req, res, url, ctx, auth) => {
 
 /* --------------------------------------------------------------- 备份管理 */
 
+/** 下载文件名：去掉控制字符与引号，ASCII 兜底 + RFC 5987，避免响应头被污染 */
+const safeFilename = (name, fallback = 'file') => {
+  const clean = String(name ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/[\\/"']/g, '_')
+    .trim()
+    .slice(0, 120)
+  if (!clean) return fallback
+  return clean
+}
+
+const dispositionOf = (prefix, name) => {
+  const clean = safeFilename(name)
+  const ascii = clean.replace(/[^\x20-\x7e]/g, '_')
+  return `${prefix}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`
+}
+
 const backupRoutes = async (req, res, url, ctx, auth) => {
   const { store } = ctx
   if (!guardAdmin(req, res, auth)) return
 
   if (url.pathname === '/api/v1/backups' && req.method === 'GET') {
     const backups = store.listBackups()
+    const policy = store.getBackupPolicy()
     json(req, res, 200, {
       backups,
       latest: backups[0] ?? null,
+      autoLatest: backups.find((item) => !item.manual) ?? null,
       // 附件原件的备份统计（增量镜像在 backups/blobs）
       blobs: store.blobBackupInfo?.() ?? null,
       policy: {
         dir: store.backupDir(),
-        intervalHours: config.backup.intervalHours,
-        keep: config.backup.keep,
-        auto: config.backup.intervalHours > 0,
+        enabled: policy.enabled,
+        intervalHours: policy.intervalHours,
+        keep: policy.keep,
+        auto: policy.enabled,
       },
     })
     return
   }
 
+  // 手动备份：不受自动保留份数限制，也不会被自动清理
   if (url.pathname === '/api/v1/backups' && req.method === 'POST') {
-    const backup = store.backup()
-    const pruned = store.pruneBackups(config.backup.keep)
+    const body = await readJson(req, config.maxBody.json).catch(() => ({}))
+    const backup = store.backupManual(body?.label ?? '')
     let blobs = null
     try { blobs = store.backupBlobs() } catch (error) { log.warn('backup.blobs_failed', { message: error.message }) }
     store.audit(auth.user.id, 'backup.create', backup.name, `${backup.size} bytes`, clientIp(req))
-    json(req, res, 201, { ok: true, backup, pruned, blobs })
+    json(req, res, 201, { ok: true, backup, blobs })
     return
   }
 
+  // 兼容旧按钮：立即执行一次自动备份并清理超出份数的自动备份
   if (url.pathname === '/api/v1/backups/prune' && req.method === 'POST') {
-    const removed = store.pruneBackups(config.backup.keep)
+    const removed = store.pruneAutoBackups(store.getBackupPolicy().keep)
     store.audit(auth.user.id, 'backup.prune', removed.join(','), '', clientIp(req))
     json(req, res, 200, { ok: true, removed })
     return
   }
 
-  const match = url.pathname.match(/^\/api\/v1\/backups\/([^/]+)(?:\/(download|verify))?$/)
+  if (url.pathname === '/api/v1/backups/policy' && req.method === 'GET') {
+    json(req, res, 200, { policy: store.getBackupPolicy() })
+    return
+  }
+
+  if (url.pathname === '/api/v1/backups/policy' && req.method === 'PUT') {
+    const body = await readJson(req, config.maxBody.json)
+    const policy = store.setBackupPolicy(body || {})
+    store.audit(auth.user.id, 'backup.policy', '', JSON.stringify(policy).slice(0, 80), clientIp(req))
+    json(req, res, 200, { policy })
+    return
+  }
+
+  const match = url.pathname.match(/^\/api\/v1\/backups\/([^/]+)(?:\/(download|verify|restore))?$/)
   if (!match) {
     fail(req, res, 404, 'not_found', '接口不存在')
     return
@@ -1181,7 +1359,7 @@ const backupRoutes = async (req, res, url, ctx, auth) => {
     const file = store.backupFile(name)
     res.writeHead(200, {
       'Content-Type': 'application/vnd.sqlite3',
-      'Content-Disposition': `attachment; filename="${file.name}"`,
+      'Content-Disposition': dispositionOf('attachment', file.name),
       'Content-Length': file.size,
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
@@ -1201,104 +1379,41 @@ const backupRoutes = async (req, res, url, ctx, auth) => {
     return
   }
 
+  // 热加载：先校验，再把当前库另存一份，然后交给重启流程替换数据库文件
+  if (match[2] === 'restore' && req.method === 'POST') {
+    const file = store.backupFile(name)
+    const integrity = store.verifyBackup(name)
+    if (integrity !== 'ok') {
+      fail(req, res, 400, 'backup_corrupt', `备份文件完整性检查未通过：${integrity}`)
+      return
+    }
+    json(req, res, 200, {
+      ok: true,
+      restarting: true,
+      hint: '正在恢复并在完成后自动重启，期间服务会中断数秒',
+    })
+    store.audit(auth.user.id, 'backup.restore', name, '', clientIp(req))
+    const pre = path.join(config.backup.dir, `pre-restore-${new Date().toISOString().replace(/[:.]/g, '-')}.db`)
+    setTimeout(() => {
+      try { store.close() } catch { /* 已关闭 */ }
+      relaunch({ restoreFrom: file.path, snapshot: pre })
+    }, 400)
+    return
+  }
+
+  if (req.method === 'PATCH') {
+    const body = await readJson(req, config.maxBody.json)
+    const renamed = store.renameBackup(name, body?.label ?? '')
+    store.audit(auth.user.id, 'backup.rename', name, String(body?.label ?? '').slice(0, 60), clientIp(req))
+    json(req, res, 200, { ok: true, backup: renamed })
+    return
+  }
+
   if (req.method === 'DELETE') {
     store.deleteBackup(name)
     store.audit(auth.user.id, 'backup.delete', name, '', clientIp(req))
     json(req, res, 200, { ok: true })
     return
-  }
-
-  fail(req, res, 404, 'not_found', '接口不存在')
-}
-
-/* --------------------------------------------------------------- 用户管理 */
-
-const userRoutes = async (req, res, url, ctx, auth) => {
-  const { store } = ctx
-  if (!guardAdmin(req, res, auth)) return
-
-  if (url.pathname === '/api/v1/users' && req.method === 'GET') {
-    json(req, res, 200, { users: store.listUsers() })
-    return
-  }
-
-  if (url.pathname === '/api/v1/users' && req.method === 'POST') {
-    const body = await readJson(req, config.maxBody.auth)
-    const username = String(body.username ?? '').trim()
-    const password = String(body.password ?? '')
-    if (!/^[\w.-]{3,32}$/.test(username)) {
-      fail(req, res, 400, 'invalid_username', '用户名 3-32 位字母、数字、点、下划线或横线')
-      return
-    }
-    if (password.length < 8) {
-      fail(req, res, 400, 'weak_password', '密码至少 8 位')
-      return
-    }
-    if (store.findUserByName(username)) {
-      fail(req, res, 409, 'username_taken', '用户名已存在')
-      return
-    }
-    const created = await store.createUser(username, password, Boolean(body.isAdmin))
-    store.audit(auth.user.id, 'user.create', created.id, username, clientIp(req))
-    json(req, res, 201, { user: created })
-    return
-  }
-
-  const match = url.pathname.match(/^\/api\/v1\/users\/([^/]+)$/)
-  if (match) {
-    const id = decodeURIComponent(match[1])
-    if (req.method === 'PATCH') {
-      const body = await readJson(req, config.maxBody.auth)
-      if (id === auth.user.id && body.disabled) {
-        fail(req, res, 400, 'invalid_request', '不能停用自己')
-        return
-      }
-      const targetUser = store.findUserById(id)
-      if (!targetUser) {
-        fail(req, res, 404, 'not_found', '用户不存在')
-        return
-      }
-      if (
-        body.disabled === true &&
-        targetUser.is_admin &&
-        !targetUser.disabled &&
-        store.countActiveAdmins(id) === 0
-      ) {
-        fail(req, res, 400, 'last_admin', '不能停用最后一个可用管理员')
-        return
-      }
-      if (body.password !== undefined) {
-        if (String(body.password).length < 8) {
-          fail(req, res, 400, 'weak_password', '密码至少 8 位')
-          return
-        }
-        await store.setPassword(id, String(body.password))
-        store.revokeAll(id)
-      }
-      if (body.disabled !== undefined) store.setDisabled(id, Boolean(body.disabled))
-      store.audit(auth.user.id, 'user.update', id, '', clientIp(req))
-      json(req, res, 200, { ok: true })
-      return
-    }
-    if (req.method === 'DELETE') {
-      if (id === auth.user.id) {
-        fail(req, res, 400, 'invalid_request', '不能删除自己')
-        return
-      }
-      const targetUser = store.findUserById(id)
-      if (!targetUser) {
-        fail(req, res, 404, 'not_found', '用户不存在')
-        return
-      }
-      if (targetUser.is_admin && !targetUser.disabled && store.countActiveAdmins(id) === 0) {
-        fail(req, res, 400, 'last_admin', '不能删除最后一个可用管理员')
-        return
-      }
-      store.deleteUser(id)
-      store.audit(auth.user.id, 'user.delete', id, '', clientIp(req))
-      json(req, res, 200, { ok: true })
-      return
-    }
   }
 
   fail(req, res, 404, 'not_found', '接口不存在')
@@ -1326,19 +1441,19 @@ const webState = (store, auth, req) => ({
     id: auth.user.id,
     username: auth.user.username,
     isAdmin: Boolean(auth.user.is_admin),
+    displayName: resolveIdentity(store, auth.user.id).name,
+    avatar: resolveIdentity(store, auth.user.id).avatar,
   },
+  identity: resolveIdentity(store, auth.user.id),
   stats: store.stats(auth.user.id),
   usage: store.callStats(auth.user.id, 7),
   tokens: store.listTokens(auth.user.id).map(tokenView),
-  users: auth.user.is_admin ? store.listUsers() : [],
   upstreams: auth.user.is_admin ? store.listUpstreams().map(upstreamView) : [],
   dshAccounts: store.listDsh(auth.user.id).map(accountView),
   envUpstream: auth.user.is_admin ? { baseUrl: config.upstream, hasKey: Boolean(config.upstreamKey) } : null,
   backup: {
     dir: store.backupDir(),
-    intervalHours: config.backup.intervalHours,
-    keep: config.backup.keep,
-    auto: config.backup.intervalHours > 0,
+    ...store.getBackupPolicy(),
   },
   httpsRedirectPort: config.httpsRedirectPort,
   capabilities: readCapabilities(store),
@@ -1360,7 +1475,14 @@ const webState = (store, auth, req) => ({
 const webRoutes = async (req, res, url, ctx) => {
   const { store } = ctx
 
+  // 页面与静态资源只读；TRACE/PUT 之类的方法一律拒绝，避免被当成通用文件服务器
+  const readOnly = req.method === 'GET' || req.method === 'HEAD'
+
   if (url.pathname === '/' || url.pathname === '/index.html') {
+    if (!readOnly) {
+      fail(req, res, 405, 'method_not_allowed', '只支持 GET / HEAD')
+      return
+    }
     const n = nonce()
     sendHtml(req, res, 200, renderWebUi({ nonce: n }), n)
     return
@@ -1371,6 +1493,10 @@ const webRoutes = async (req, res, url, ctx) => {
    * 只认白名单扩展名，且 resolve 后必须仍在 public 目录内，防路径穿越。
    */
   if (url.pathname.startsWith('/vendor/')) {
+    if (!readOnly) {
+      fail(req, res, 405, 'method_not_allowed', '只支持 GET / HEAD')
+      return
+    }
     const rel = decodeURIComponent(url.pathname.slice('/vendor/'.length))
     if (!/^[A-Za-z0-9._\-/]+$/.test(rel) || rel.includes('..')) {
       fail(req, res, 400, 'invalid_path', '非法资源路径')
@@ -1401,6 +1527,34 @@ const webRoutes = async (req, res, url, ctx) => {
     } catch {
       fail(req, res, 404, 'not_found', '资源不存在')
     }
+    return
+  }
+
+  // 前端运行时错误上报：匿名可写，只进日志，不落库
+  if (url.pathname === '/web/client-error' && req.method === 'POST') {
+    try {
+      const body = await readJson(req, 32 * 1024)
+      const message = String(body?.message ?? '').slice(0, 500)
+      if (message) {
+        log.warn('web.client_error', {
+          kind: String(body?.kind ?? '').slice(0, 20),
+          message,
+          source: String(body?.source ?? '').slice(0, 200),
+          line: Number(body?.line) || 0,
+          col: Number(body?.col) || 0,
+          page: String(body?.page ?? '').slice(0, 120),
+          stack: String(body?.stack ?? '').slice(0, 800),
+          ip: clientIp(req),
+        })
+      }
+    } catch (error) {
+      // 超大/畸形请求按真实状态码返回；其余格式问题仍然吞掉，避免客户端反复重试
+      if (error?.status) {
+        fail(req, res, error.status, error.code || 'bad_request', error.message)
+        return
+      }
+    }
+    json(req, res, 200, { ok: true })
     return
   }
 
@@ -1722,9 +1876,8 @@ const webRoutes = async (req, res, url, ctx) => {
         maxFileBytes: config.files.maxBytes,
         proxyPrefixes: config.proxyPrefixes,
         backup: {
-          dir: config.backup.dir,
-          intervalHours: config.backup.intervalHours,
-          keep: config.backup.keep,
+          dir: store.backupDir(),
+          ...store.getBackupPolicy(),
         },
         stream: { enabled: config.stream.enabled, ttlMs: config.stream.ttlMs },
       },
@@ -1804,16 +1957,7 @@ const webRoutes = async (req, res, url, ctx) => {
    * 触发全量同步：把每条存活会话的 updatedAt 刷新为当前时间并广播变更，
    * 各设备下次拉取 changes 时会重新校验这些会话（相当于强制对齐一次）。
    */
-  if (url.pathname === '/web/sync/full' && req.method === 'POST') {
-    if (!isAdmin(auth)) {
-      fail(req, res, 403, 'forbidden', '需要管理员权限')
-      return
-    }
-    const count = store.touchAllSessions(auth.user.id, auth.tokenRow?.id)
-    store.audit(auth.user.id, 'sync.full', String(count), '', clientIp(req))
-    json(req, res, 200, { ok: true, count })
-    return
-  }
+
 
   if (url.pathname === '/web/tokens' && req.method === 'POST') {
     const body = await readJson(req, config.maxBody.auth)
@@ -1913,12 +2057,11 @@ const webRoutes = async (req, res, url, ctx) => {
 
   if (url.pathname === '/web/backup' && req.method === 'POST') {
     if (!guardAdmin(req, res, auth)) return
-    const backup = store.backup()
-    const pruned = store.pruneBackups(config.backup.keep)
+    const backup = store.backupManual('')
     let blobs = null
     try { blobs = store.backupBlobs() } catch (error) { log.warn('backup.blobs_failed', { message: error.message }) }
     store.audit(auth.user.id, 'backup.create', backup.name, `${backup.size} bytes`, clientIp(req))
-    json(req, res, 200, { ok: true, path: backup.path, backup, pruned, blobs })
+    json(req, res, 200, { ok: true, path: backup.path, backup, blobs })
     return
   }
 
@@ -2024,7 +2167,7 @@ const fileRoutes = async (req, res, url, ctx, auth) => {
     let fileName = rawName
     try { fileName = decodeURIComponent(rawName) } catch { /* 不是合法编码就原样存 */ }
     const meta = await archive.save(auth.user.id, Buffer.concat(chunks), {
-      name: fileName.slice(0, 200),
+      name: safeFilename(fileName, 'file').slice(0, 200),
       mime: String(req.headers['x-file-mime'] ?? '').slice(0, 120),
     })
     storeAudit(ctx.store, auth.user.id, 'file.upload', meta.id, '')
@@ -2115,7 +2258,7 @@ const fileRoutes = async (req, res, url, ctx, auth) => {
     }
     res.writeHead(200, {
       'Content-Type': content.mime,
-      'Content-Disposition': `${content.disposition}; filename*=UTF-8''${encodeURIComponent(row.name)}`,
+      'Content-Disposition': dispositionOf(content.disposition, row.name),
       'Content-Length': String(content.data.length),
       'Cache-Control': 'private, max-age=300',
       'X-Content-Type-Options': 'nosniff',
@@ -2248,6 +2391,22 @@ export const createRouter = (ctx) => async (req, res, url) => {
     return
   }
 
+  // 程序内自动更新：下载 GitHub Release 的 zip → 覆盖程序文件 → 自动重启
+  if (url.pathname === '/api/v1/system/update/apply') {
+    const auth = requireAuth(req, res, store)
+    if (!auth) return
+    if (!guardAdmin(req, res, auth)) return
+    if (req.method === 'GET') {
+      json(req, res, 200, { state: updateState() })
+      return
+    }
+    if (req.method === 'POST') {
+      const result = await applyUpdate({ force: url.searchParams.get('force') === '1', store })
+      json(req, res, 200, result)
+      return
+    }
+  }
+
   // 导出为 DeepSeek 客户端兼容包（manifest v3 + 附件原件）
   if (url.pathname === '/api/v1/export/deepseek.zip' && req.method === 'GET') {
     const auth = requireAuth(req, res, store)
@@ -2256,9 +2415,32 @@ export const createRouter = (ctx) => async (req, res, url) => {
     return
   }
 
+  // 展示身份：本地名称/头像，或某个 DSH / DS 账号的昵称头像
+  if (url.pathname === '/api/v1/identity') {
+    const auth = requireAuth(req, res, store)
+    if (!auth) return
+    if (!guardAdmin(req, res, auth)) return
+    if (req.method === 'GET') {
+      json(req, res, 200, identityOptions(store, auth.user.id))
+      return
+    }
+    if (req.method === 'PUT') {
+      const body = await readJson(req, config.maxBody.json)
+      writeIdentitySettings(store, body || {})
+      store.audit(auth.user.id, 'identity.update', String(body?.source ?? ''), '', clientIp(req))
+      json(req, res, 200, identityOptions(store, auth.user.id))
+      return
+    }
+    fail(req, res, 405, 'method_not_allowed', '不支持的方法')
+    return
+  }
+
   if (url.pathname === '/api/v1/relay/info') {
+    const shown = resolvePublicIdentity(store)
     json(req, res, 200, {
-      name: store.getSetting('relayName', config.name),
+      name: shown.name,
+      displayName: shown.name,
+      avatar: shown.avatar,
       version: config.version,
       authRequired: true,
       serverTime: Date.now(),
@@ -2305,11 +2487,14 @@ export const createRouter = (ctx) => async (req, res, url) => {
       id: d.id,
       name: d.name,
       status: d.status,
+      disabled: Boolean(d.disabled),
       isDefault: Boolean(d.is_default),
     }))
-    const usableDsh = dsh.filter((d) => d.status === 'ok')
+    const usableDsh = dsh.filter((d) => d.status === 'ok' && !d.disabled)
     const withKey = upstreams.filter((u) => u.enabled && u.hasKey)
     const keyless = upstreams.filter((u) => u.enabled && !u.hasKey)
+    // DS 网页账号本身就是可用的聊天出口（走网页协议），没有 API Key 也算凭据
+    const usableDsWeb = upstreams.filter((u) => u.enabled && u.kind === 'dsweb')
     const checks = []
 
     if (!upstreams.length && !usableDsh.length) {
@@ -2319,18 +2504,18 @@ export const createRouter = (ctx) => async (req, res, url) => {
         message: '既没有上游 API，也没有可用的 DSH 账号',
         hint: '到「设置 → 接口设置」添加上游，或在客户端自带 Key/DSH 令牌',
       })
-    } else if (!withKey.length && !usableDsh.length) {
+    } else if (!withKey.length && !usableDsh.length && !usableDsWeb.length) {
       checks.push({
         ok: false,
         code: 'no_credential',
-        message: '上游没保存 Key，且没有可用的 DSH 账号',
-        hint: '给上游补 Key，或先授权一个 DSH 账号；否则客户端必须每次自带凭据',
+        message: '上游没保存 Key，且没有可用的 DSH / DS 网页账号',
+        hint: '给上游补 Key，或登录一个 DS 账号；否则客户端必须每次自带凭据',
       })
     } else {
       checks.push({
         ok: true,
         code: 'credential_ok',
-        message: `${withKey.length} 个带 Key 的上游、${usableDsh.length} 个可用 DSH 账号`,
+        message: `${withKey.length} 个带 Key 的上游、${usableDsh.length} 个可用 DSH 账号、${usableDsWeb.length} 个 DS 网页账号`,
         hint: keyless.length ? `注意：${keyless.map((u) => u.name).join('、')} 没存 Key，会走 DSH 或客户端自带 Key` : '',
       })
     }
@@ -2426,6 +2611,25 @@ export const createRouter = (ctx) => async (req, res, url) => {
   if (proxyUrl.pathname.startsWith(PROXY_PREFIX + '/') || proxyUrl.pathname === PROXY_PREFIX) {
     const auth = requireAuth(req, res, store)
     if (!auth) return
+    // 模型列表本地应答：客户端用 GET /models 测试出口是否可用。
+    // DS 网页账号接不了这个路径，若转给上游会误报「需要再配置一个 API 上游」，导致整个中继被判不可用。
+    const subPath = proxyUrl.pathname.slice(PROXY_PREFIX.length)
+    if ((subPath === '/v1/models' || subPath === '/models' || subPath === '/models/') && req.method === 'GET') {
+      const names = chatModelList(
+        store.listAllUpstreams(auth.user.id),
+        store.listUpstreamRoutes(auth.user.id, 'chat'),
+        { dsEnabled: dsLaneEnabled(store, auth.user.id) }
+      )
+      json(req, res, 200, {
+        object: 'list',
+        data: names.map((id) => ({
+          id,
+          object: 'model',
+          owned_by: id === '默认' ? 'relay' : 'upstream',
+        })),
+      })
+      return
+    }
     if (!takeApiBudget(req, res, ctx, auth, 'proxy')) return
     await handleProxy(req, res, proxyUrl, auth, store, ctx)
     return
@@ -2483,14 +2687,6 @@ export const createRouter = (ctx) => async (req, res, url) => {
     if (!auth) return
     if (!takeApiBudget(req, res, ctx, auth)) return
     await fileRoutes(req, res, url, ctx, auth)
-    return
-  }
-
-  if (url.pathname.startsWith('/api/v1/users')) {
-    const auth = requireAuth(req, res, store)
-    if (!auth) return
-    if (!takeApiBudget(req, res, ctx, auth)) return
-    await userRoutes(req, res, url, ctx, auth)
     return
   }
 

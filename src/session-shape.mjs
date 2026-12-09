@@ -181,4 +181,3 @@ const enforceAlternation = (list) => {
 }
 
 /** 判断两条消息文本是否几乎一样，供合并时去重 */
-export const sameText = (a, b) => head(textOf(a)) === head(textOf(b))

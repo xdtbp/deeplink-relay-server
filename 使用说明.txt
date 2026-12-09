@@ -1,0 +1,85 @@
+大飞鱼中继（deeplink-relay-server）v2.18.0 使用说明
+================================================================
+
+一、包里的两样东西
+  dist-src  源码版：只有程序源码，需要自己安装 Node.js 22.13+ 和依赖（见第五节）
+  dist-run  可运行版：已自带 Windows 版 Node 运行时（node\bin\node.exe）和已安装的依赖，
+            解压后双击即可启动，无需本机安装 Node
+
+二、最快启动（Windows，可运行版）
+  1) 把 dist-run 整个文件夹解压到任意位置（路径可以有中文、空格）
+  2) 双击 start-windows.bat        —— 前台窗口，能看到日志和首次密码
+     或双击 启动-无窗口.vbs        —— 后台无窗口运行，日常用这个
+  3) 浏览器打开 http://127.0.0.1:8443/
+  4) 首次启动会在控制台打印管理员账号：
+        用户名：admin
+        密码：<随机生成，只显示这一次>
+     也可以先设置环境变量 RELAY_ADMIN_PASSWORD 自己指定初始密码。
+     登录后请立刻在 WebUI 里修改密码并记好。
+  5) 停止：双击 关闭中继.vbs（前台脚本窗口按 Ctrl+C 也可以）
+
+三、改端口
+  方式 A（推荐）：把 .env.example 复制为 .env，把 RELAY_PORT=8443 改成需要的端口
+  方式 B（临时）：启动前在命令行里 set RELAY_PORT=9000
+  注意：start-windows.bat / 启动-无窗口.vbs 都会先读 .env 再读环境变量，
+        改完重新双击启动即可；端口被占用时会提示。
+
+四、数据、备份、日志在哪
+  data\relay.db        SQLite 数据库：会话、账号、上游配置、令牌
+  data\files\          附件原件归档
+  data\backups\        自动备份（默认每 24 小时一份，保留 14 份）与手动备份
+  data\logs\           后台启动/停止日志（server.out.log、server.err.log）
+  data\secret.key      自动生成的主密钥；删了它，已保存的上游 Key / 令牌将无法解密
+  迁移：把整个文件夹拷走即可；只想迁数据就只拷 data\ 目录。
+
+五、依赖与缓存（重要）
+  - 运行时依赖只有 argon2@0.41.1，它自带 win32-x64 / linux / darwin 预编译二进制，
+    不需要 C++ 编译器。
+  - 依赖缓存（pnpm store）固定在 D:\aTamp\pnpm-cache。
+    node_modules 里的文件与该 store 是「硬链接」，不额外占用磁盘；
+    可用 fsutil hardlink list "<node_modules 里的某个文件>" 看到 store 路径。
+  - npm 缓存固定在 D:\aTamp\npm-cache。
+  - 需要重装 / 补装依赖时：双击 安装依赖.bat。
+    它有 pnpm 时优先用 pnpm（node pnpm.mjs install --prod --ignore-scripts
+    --store-dir D:\aTamp\pnpm-cache）；没有 pnpm 时退回
+    npm install --omit=dev --ignore-scripts --cache D:\aTamp\npm-cache。
+    本机装过 DSH 的话，会自动使用 DSH 自带的 pnpm 入口。
+  - 想换缓存位置：设置环境变量 RELAY_PNPM_STORE / RELAY_NPM_CACHE 再运行安装脚本。
+
+六、跑测试
+  可运行版：node\bin\node.exe test\smoke.mjs
+  源码版：  node test\smoke.mjs   （或 npm run smoke）
+  其它用例见 package.json 的 scripts，例如 test:proxy、test:backup、test:search、
+  test:webui；直接 node test\<名字>.mjs 也可以。
+  提示：部分测试会起临时服务或写默认 data\ 目录，建议在副本里跑，或用
+        RELAY_DATA_DIR 指向一个临时空目录。
+
+七、HTTPS
+  内网自签证书：先 node scripts\gen-cert.mjs（需要 openssl，Git for Windows 自带），
+                再双击 start-https.bat。自签证书浏览器会警告，属正常。
+  公网部署：用 Nginx / Caddy 终止 TLS，再反代到 127.0.0.1:8443，
+            deploy\ 目录下有 Caddyfile、nginx.conf、docker-compose.yml 示例。
+  Linux / macOS：用 start-linux.sh / start-mac.sh / start-https.sh，
+            需要系统 Node 22.13+（可运行版里带的是 Windows 的 node.exe，Linux/macOS 用不了）。
+
+八、后台运行 / 开机自启 / 关闭
+  后台运行：双击 启动-无窗口.vbs
+  开机自启：node scripts\install-autostart.mjs
+            卸载：node scripts\install-autostart.mjs --remove
+  关闭：    双击 关闭中继.vbs
+  说明：VBS 只是入口，真正逻辑在 scripts\start-hidden.ps1、scripts\stop-relay.ps1，
+        它们都会优先使用包内 node\bin\node.exe。
+
+九、常见问题
+  - 提示 Node.js not found：源码版请安装 Node 22.13+；可运行版请确认
+    node\bin\node.exe 存在（被杀毒软件隔离时恢复它即可）。
+  - 提示端口被占用：先双击 关闭中继.vbs，或改 RELAY_PORT。
+  - 忘了管理员密码：首次密码只在启动日志里显示一次；建议先备份 data\ 目录，
+    再按需要的账号初始化方式重建（重建会丢失原库数据）。
+  - 局域网访问：默认监听 0.0.0.0，其它设备访问 http://<本机IP>:8443/ 即可，
+    注意 Windows 防火墙要放行该端口。
+  - 想换显示名：改 .env 里的 RELAY_NAME，或在 WebUI 设置里改。
+
+十、版本
+  当前版本 2.18.0（package.json、/healthz 返回值一致）。
+  更新记录与本次修复清单见 RELEASE-NOTES.md。

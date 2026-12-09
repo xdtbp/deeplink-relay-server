@@ -14,6 +14,7 @@ import path from 'node:path'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { randomBytes } from 'node:crypto'
 import { config } from './config.mjs'
+import { cleanSessionTitle } from './session-title.mjs'
 import { SecretBox, hashPassword, sha256, randomToken } from './crypto.mjs'
 
 const now = () => Date.now()
@@ -220,6 +221,14 @@ export class Store {
     this.#tune()
     this.#db.exec(SCHEMA)
     this.#migrate()
+    this.#migrateV13()
+    this.#migrateV14()
+    this.#migrateV15()
+    this.#migrateDsLane()
+    this.#migrateV16()
+    this.#migrateV17()
+    this.#migrateV18()
+    this.#migrateV19()
     // 索引依赖迁移后的列，必须放在 #migrate 之后；老库不会因缺列而失败
     this.#db.exec('CREATE INDEX IF NOT EXISTS idx_calls_user_service ON calls(user_id, service, at)')
     // 品牌统一：旧库的默认显示名改成中性名称。放在迁移之外无条件执行（幂等），
@@ -339,7 +348,7 @@ export class Store {
     this.#db.exec(`CREATE TABLE IF NOT EXISTS ds_web_prefs (
       user_id             TEXT PRIMARY KEY,
       async_enabled       INTEGER NOT NULL DEFAULT 0,
-      async_interval_sec  INTEGER NOT NULL DEFAULT 120,
+      async_interval_sec  INTEGER NOT NULL DEFAULT 1,
       updated_at          INTEGER NOT NULL
     )`)
     // 旧单账号数据搬过来；一次性，之后 ds_web_tokens 只读不再写
@@ -374,6 +383,161 @@ export class Store {
       ).run(upId, this.#uniqueUpstreamName(acc.label || acc.account || 'DS 网页账号'), acc.created_at || now(), acc.created_at || now())
     }
     this.#db.exec('PRAGMA user_version = 12;')
+  }
+
+  /** v16：备份元数据（显示名 / 手动标记） */
+  #migrateV16() {
+    const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
+    if (version >= 16) return
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS backup_meta (
+      name       TEXT PRIMARY KEY,
+      label      TEXT NOT NULL DEFAULT '',
+      manual     INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL DEFAULT 0
+    )`)
+    this.#db.exec('PRAGMA user_version = 16;')
+  }
+
+  /**
+   * 只改标题（补网页生成的标题时用）。
+   * 走 upsertSessionFromServer 所以会 bump rev 并通知其他设备，但不改消息内容。
+   */
+  renameSession(userId, sessionId, title, origin = '') {
+    const row = this.getSession(userId, sessionId)
+    if (!row || row.deleted) return null
+    const payload = this.sessionPayload(row)?.payload
+    if (!payload) return null
+    const next = String(title ?? '').trim().slice(0, 255)
+    if (!next || next === String(payload.title ?? '').trim()) return null
+    this.upsertSessionFromServer(userId, sessionId, { ...payload, title: next, updatedAt: Date.now() }, origin)
+    return next
+  }
+
+  /** v17：异步拉取的旧默认间隔 120 秒太慢（首条之后两分钟才动一格），统一降到 10 秒 */
+  #migrateV17() {
+    const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
+    if (version >= 17) return
+    try {
+      this.#db.exec('UPDATE ds_web_prefs SET async_interval_sec = 10 WHERE async_interval_sec = 120')
+    } catch {
+      /* 老库没有这张表时忽略 */
+    }
+    this.#db.exec('PRAGMA user_version = 17;')
+  }
+
+  /**
+   * v18：节奏默认值下调 —— 异步拉取 1 秒一条，余额刷新 5 秒一次（最小都为 1 秒）。
+   * 只迁移「等于旧默认值」的项，用户自己填过的其它值保持不动。
+   */
+  #migrateV18() {
+    const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
+    if (version >= 18) return
+    try {
+      this.#db.exec('UPDATE ds_web_prefs SET async_interval_sec = 1 WHERE async_interval_sec IN (10, 120)')
+    } catch {
+      /* 老库没有这张表时忽略 */
+    }
+    for (const key of ['dsh:refresh', 'upstreams:balanceRefresh']) {
+      try {
+        const row = this.#stmt('SELECT value FROM settings WHERE key = ?').get(key)
+        if (!row?.value) continue
+        const data = JSON.parse(row.value)
+        const sec = Number(data?.intervalSec)
+        if (sec === 30 || sec === 60) {
+          data.intervalSec = 5
+          this.#stmt('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+            .run(key, JSON.stringify(data))
+        }
+      } catch {
+        /* 忽略单个键的异常 */
+      }
+    }
+    this.#db.exec('PRAGMA user_version = 18;')
+  }
+
+  /**
+   * v19：清理网页自动生成的「日期,星期,,Web,中文」标题前缀。
+   * 只改标题文本，不动 rev，避免客户端因为一次改标题而全量刷新。
+   */
+  #migrateV19() {
+    const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
+    if (version >= 19) return
+    try {
+      const rows = this.#stmt("SELECT id, title FROM sessions WHERE title LIKE '%星期%' OR title LIKE '%Web,中文%'").all()
+      const update = this.#stmt('UPDATE sessions SET title = ? WHERE id = ?')
+      for (const row of rows) {
+        const next = cleanSessionTitle(row.title)
+        if (next && next !== row.title) update.run(next, row.id)
+      }
+    } catch {
+      /* 老库结构差异时忽略，标题仍可在读取时清洗 */
+    }
+    this.#db.exec('PRAGMA user_version = 19;')
+  }
+
+  /** v15：第三方/API 上游的模型目录与协议；能力链条目可绑定模型 */
+  #migrateV15() {
+    const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
+    if (version >= 15) return
+    const cols = (table) => new Set(this.#db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name))
+    if (!cols('upstreams').has('models')) this.#db.exec("ALTER TABLE upstreams ADD COLUMN models TEXT NOT NULL DEFAULT ''")
+    if (!cols('upstreams').has('protocol')) this.#db.exec("ALTER TABLE upstreams ADD COLUMN protocol TEXT NOT NULL DEFAULT 'openai'")
+    if (!cols('upstream_routes').has('model')) this.#db.exec("ALTER TABLE upstream_routes ADD COLUMN model TEXT NOT NULL DEFAULT ''")
+    this.#db.exec('PRAGMA user_version = 15;')
+  }
+
+  /** v14：按能力（chat/files/search/speech）配置上游顺序 */
+  #migrateV14() {
+    const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
+    if (version >= 14) return
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS upstream_routes (
+      user_id     TEXT NOT NULL,
+      capability  TEXT NOT NULL,
+      upstream_id TEXT NOT NULL,
+      position    INTEGER NOT NULL,
+      PRIMARY KEY (user_id, capability, position)
+    )`)
+    this.#db.exec('PRAGMA user_version = 14;')
+  }
+
+  /**
+   * 过期路线清理：旧的四列共用行号（dsRows）→ DS 独立路线（dsLane）。
+   * 幂等，每次启动都跑：没有 dsRows 时什么也不做。
+   */
+  #migrateDsLane() {
+    // 四列里残留的 DS 网页条目（占位或账号）一律作废：DS 现在走独立路线
+    this.#db.prepare("DELETE FROM upstream_routes WHERE upstream_id = 'dsweb' OR upstream_id LIKE 'dsweb%'").run()
+    const keys = this.#db.prepare("SELECT key, value FROM settings WHERE key LIKE 'upstreams:dsRows:%'").all()
+    for (const row of keys) {
+      const userId = String(row.key).slice('upstreams:dsRows:'.length)
+      const laneKey = 'upstreams:dsLane:' + userId
+      if (this.getSetting(laneKey) === null) {
+        let rows = {}
+        try {
+          rows = JSON.parse(row.value || '{}')
+        } catch {
+          rows = {}
+        }
+        const ids = Object.keys(rows && typeof rows === 'object' ? rows : {})
+          .sort((a, b) => Number(rows[a]) - Number(rows[b]))
+          .filter((id) => id && this.#stmt('SELECT id FROM upstreams WHERE id = ?').get(id))
+        // 旧配置非空时才写成严格列表；空对象保持「未配置」= 全部账号参与
+        if (ids.length) {
+          this.setSetting(laneKey, JSON.stringify(ids.map((id) => ({ id }))))
+        }
+      }
+      this.deleteSettings(row.key)
+    }
+  }
+
+  /** v13：DSH 账号支持停用 */  #migrateV13() {
+    const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
+    if (version >= 13) return
+    const columns = new Set(this.#db.prepare('PRAGMA table_info(dsh_accounts)').all().map((row) => row.name))
+    if (!columns.has('disabled')) {
+      this.#db.exec('ALTER TABLE dsh_accounts ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0')
+    }
+    this.#db.exec('PRAGMA user_version = 13;')
   }
 
   /** 上游名称唯一：重名时追加序号 */
@@ -573,26 +737,6 @@ export class Store {
     return this.#stmt('UPDATE app_files SET deleted = 1 WHERE id = ? AND user_id = ?').run(id, userId).changes
   }
 
-  setDisabled(userId, disabled) {
-    this.#stmt('UPDATE users SET disabled = ? WHERE id = ?').run(disabled ? 1 : 0, userId)
-  }
-
-  /** 排除某个用户后，还剩多少个启用中的管理员；用于阻止把最后一个管理员停掉/删掉 */
-  countActiveAdmins(excludeId = '') {
-    return this.#stmt(
-      'SELECT COUNT(*) AS n FROM users WHERE is_admin = 1 AND disabled = 0 AND id <> ?'
-    ).get(String(excludeId)).n
-  }
-
-  deleteUser(id) {
-    this.#write(() => {
-      for (const table of ['tokens', 'changes', 'sessions', 'cursors', 'calls', 'dsh_accounts']) {
-        this.#stmt(`DELETE FROM ${table} WHERE user_id = ?`).run(id)
-      }
-      this.#stmt('DELETE FROM users WHERE id = ?').run(id)
-    })
-  }
-
   /* ------------------------------------------------------------ 令牌 */
 
   /**
@@ -750,6 +894,7 @@ export class Store {
     return this.#stmt(
       `SELECT id, name, kind, base_url, enabled, is_default, created_at, updated_at,
               priority, min_balance, balance, balance_currency, balance_checked_at, balance_error,
+              models, protocol,
               CASE WHEN api_key_enc = '' THEN 0 ELSE 1 END AS has_key
        FROM upstreams ORDER BY priority ASC, is_default DESC, created_at`
     ).all()
@@ -762,19 +907,89 @@ export class Store {
   listAllUpstreams(userId) {
     const api = this.#stmt(
       `SELECT id, name, kind, base_url, enabled, is_default, priority, min_balance,
-              balance, balance_currency, balance_checked_at, balance_error,
+              balance, balance_currency, balance_checked_at, balance_error, models, protocol,
               CASE WHEN api_key_enc = '' THEN 0 ELSE 1 END AS has_key,
               created_at, updated_at
        FROM upstreams ORDER BY priority ASC, created_at`
     ).all().map((row) => ({ ...row, source: 'api' }))
     const dsh = this.#stmt(
-      `SELECT id, name, status, is_default, priority, min_balance, profile, created_at, updated_at, last_used
+      `SELECT id, name, status, is_default, disabled, priority, min_balance, profile, created_at, updated_at, last_used
        FROM dsh_accounts WHERE user_id = ? ORDER BY priority ASC, created_at`
     ).all(userId).map((row) => ({ ...row, source: 'dsh' }))
     return [...dsh, ...api].sort((a, b) => {
       const pa = Number(a.priority ?? 100)
       const pb = Number(b.priority ?? 100)
       return pa !== pb ? pa - pb : Number(a.created_at) - Number(b.created_at)
+    })
+  }
+
+  /**
+   * DS 独立路线：DS 账号积木 + 语音服务积木的有序列表。
+   * null = 从未配置（兼容旧库：全部 DS 账号按优先级参与）；
+   * 数组 = 严格按列表执行，空数组表示不启用 DS 网页账号。
+   */
+  getUpstreamDsLane(userId) {
+    const raw = this.getSetting('upstreams:dsLane:' + userId)
+    if (raw === null) return null
+    try {
+      const data = JSON.parse(raw || '[]')
+      if (!Array.isArray(data)) return []
+      const out = []
+      for (const entry of data) {
+        const id = String((entry && typeof entry === 'object' ? entry.id : entry) ?? '').slice(0, 120)
+        if (!id || out.some((item) => item.id === id)) continue
+        out.push({ id })
+        if (out.length >= 50) break
+      }
+      return out
+    } catch {
+      return []
+    }
+  }
+
+  saveUpstreamDsLane(userId, lane) {
+    const clean = []
+    for (const entry of Array.isArray(lane) ? lane : []) {
+      const id = String((entry && typeof entry === 'object' ? entry.id : entry) ?? '').slice(0, 120)
+      if (!id || clean.some((item) => item.id === id)) continue
+      clean.push({ id })
+      if (clean.length >= 50) break
+    }
+    this.setSetting('upstreams:dsLane:' + userId, JSON.stringify(clean))
+    // 旧行号配置已经被独立路线取代，直接清掉
+    this.deleteSettings('upstreams:dsRows:' + userId)
+    return clean
+  }
+
+  /** 某能力的上游顺序（upstream_id 或 dsh:<账号id>） */
+  listUpstreamRoutes(userId, capability) {
+    const rows = this.#stmt(
+      'SELECT capability, upstream_id, model FROM upstream_routes WHERE user_id = ? ORDER BY capability, position'
+    ).all(userId)
+    const out = { chat: [], files: [], search: [], speech: [] }
+    for (const row of rows) {
+      if (!out[row.capability]) out[row.capability] = []
+      out[row.capability].push({ id: row.upstream_id, model: row.model || '' })
+    }
+    if (capability) return out[capability] ?? []
+    return out
+  }
+
+  /** 整体替换能力链；传 null 表示清空该能力 */
+  saveUpstreamRoutes(userId, routes) {
+    return this.#write(() => {
+      this.#stmt('DELETE FROM upstream_routes WHERE user_id = ?').run(userId)
+      const insert = this.#stmt(
+        'INSERT INTO upstream_routes (user_id, capability, upstream_id, model, position) VALUES (?, ?, ?, ?, ?)'
+      )
+      for (const capability of ['chat', 'files', 'search', 'speech']) {
+        const list = Array.isArray(routes?.[capability]) ? routes[capability] : []
+        list.slice(0, 50).forEach((entry, index) => {
+          const id = typeof entry === 'string' ? entry : String(entry?.id ?? '')
+          const model = typeof entry === 'string' ? '' : String(entry?.model ?? '').slice(0, 100)
+          if (id) insert.run(userId, capability, String(id).slice(0, 80), model, index)
+        })
+      }
     })
   }
 
@@ -862,14 +1077,14 @@ export class Store {
     return rows[0]
   }
 
-  createUpstream({ name, baseUrl, kind = 'deepseek', apiKey = '', isDefault = false }) {
+  createUpstream({ name, baseUrl, kind = 'deepseek', apiKey = '', isDefault = false, models = [], protocol = 'openai' }) {
     const id = newId('up')
     const at = now()
     this.#write(() => {
       if (isDefault) this.#stmt('UPDATE upstreams SET is_default = 0').run()
       this.#stmt(
-        `INSERT INTO upstreams (id, name, kind, base_url, api_key_enc, enabled, is_default, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)`
+        `INSERT INTO upstreams (id, name, kind, base_url, api_key_enc, enabled, is_default, models, protocol, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`
       ).run(
         id,
         name,
@@ -877,6 +1092,8 @@ export class Store {
         baseUrl,
         apiKey ? SecretBox.seal(apiKey, `upstream:${id}`) : '',
         isDefault ? 1 : 0,
+        JSON.stringify(Array.isArray(models) ? models.slice(0, 30) : []),
+        protocol === 'anthropic' ? 'anthropic' : 'openai',
         at,
         at
       )
@@ -896,6 +1113,18 @@ export class Store {
       if (patch.kind !== undefined) this.#stmt('UPDATE upstreams SET kind = ? WHERE id = ?').run(patch.kind, id)
       if (patch.enabled !== undefined) {
         this.#stmt('UPDATE upstreams SET enabled = ? WHERE id = ?').run(patch.enabled ? 1 : 0, id)
+      }
+      if (patch.models !== undefined) {
+        this.#stmt('UPDATE upstreams SET models = ? WHERE id = ?').run(
+          JSON.stringify(Array.isArray(patch.models) ? patch.models.slice(0, 30) : []),
+          id
+        )
+      }
+      if (patch.protocol !== undefined) {
+        this.#stmt('UPDATE upstreams SET protocol = ? WHERE id = ?').run(
+          patch.protocol === 'anthropic' ? 'anthropic' : 'openai',
+          id
+        )
       }
       if (patch.apiKey !== undefined) {
         const enc = patch.apiKey ? SecretBox.seal(patch.apiKey, `upstream:${id}`) : ''
@@ -1003,6 +1232,11 @@ export class Store {
       if (!row) return false
       this.#stmt('DELETE FROM ds_web_accounts WHERE user_id = ? AND id = ?').run(userId, id)
       this.#stmt('DELETE FROM upstreams WHERE id = ?').run('dsweb_' + id)
+      // DS 独立路线里也一并移除，避免留下过期条目
+      const lane = this.getUpstreamDsLane(userId)
+      if (Array.isArray(lane) && lane.some((entry) => entry.id === 'dsweb_' + id)) {
+        this.saveUpstreamDsLane(userId, lane.filter((entry) => entry.id !== 'dsweb_' + id))
+      }
       if (row.is_default) {
         const next = this.#stmt(
           'SELECT id FROM ds_web_accounts WHERE user_id = ? ORDER BY created_at LIMIT 1'
@@ -1115,7 +1349,7 @@ export class Store {
   }
 
   listDsh(userId) {    return this.#stmt(
-      `SELECT id, name, device_id, profile, status, is_default, created_at, updated_at, last_used
+      `SELECT id, name, device_id, profile, status, is_default, disabled, created_at, updated_at, last_used
        FROM dsh_accounts WHERE user_id = ? ORDER BY is_default DESC, created_at`
     ).all(userId)
   }
@@ -1129,7 +1363,7 @@ export class Store {
   defaultDsh(userId) {
     const rows = this.#stmt(
       `SELECT * FROM dsh_accounts
-       WHERE user_id = ? AND status = ?
+       WHERE user_id = ? AND status = ? AND disabled = 0
        ORDER BY is_default DESC, priority ASC, created_at`
     ).all(userId, 'ok')
     if (!rows.length) return null
@@ -1189,6 +1423,9 @@ export class Store {
       }
       if (patch.status !== undefined) {
         this.#stmt('UPDATE dsh_accounts SET status = ? WHERE id = ?').run(patch.status, id)
+      }
+      if (patch.disabled !== undefined) {
+        this.#stmt('UPDATE dsh_accounts SET disabled = ? WHERE id = ?').run(patch.disabled ? 1 : 0, id)
       }
       if (patch.token !== undefined) {
         this.#stmt('UPDATE dsh_accounts SET token_enc = ? WHERE id = ?').run(
@@ -1347,22 +1584,7 @@ export class Store {
    * 只改 rev，不改 payload / updated_at；客户端按 rev 发现比自己新后拉取，拿到的仍是同一份内容。
    * 之前插同 rev 的 changes 会被按 rev 去重的客户端直接忽略，等于没有触发。
    */
-  touchAllSessions(userId, origin = '') {
-    const rows = this.#stmt('SELECT id, rev, updated_at FROM sessions WHERE user_id = ? AND deleted = 0').all(userId)
-    if (!rows.length) return 0
-    this.#write(() => {
-      for (const row of rows) {
-        const nextRev = Number(row.rev || 0) + 1
-        const updatedAt = Number(row.updated_at) || now()
-        this.#stmt('UPDATE sessions SET rev = ? WHERE user_id = ? AND id = ?').run(nextRev, userId, row.id)
-        this.#stmt(
-          'INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 0, ?)'
-        ).run(userId, row.id, nextRev, updatedAt, now())
-        this.#emitChange({ userId, sessionId: row.id, rev: nextRev, updatedAt, deleted: false, origin })
-      }
-    })
-    return rows.length
-  }
+
 
   /** 清空回收站 */
   /** 清空该用户全部会话（含回收站）与同步流水；返回删除计数 */
@@ -1778,7 +2000,8 @@ export class Store {
     let dbBytes = 0
     try {
       for (const name of readdirSync(config.backup.dir)) {
-        if (!/^backup-.*\.db$/.test(name)) continue
+        // v2.17 起备份分自动（backup-*.db）与手动（manual-*.db）两类，都要计入
+        if (!/^(backup|manual)-.*\.db$/.test(name)) continue
         try {
           dbFiles += 1
           dbBytes += statSync(path.join(config.backup.dir, name)).size
@@ -2038,7 +2261,65 @@ export class Store {
     const resolved = this.#backupPath(fileName)
     this.#db.exec(`VACUUM INTO '${resolved.replace(/'/g, "''")}'`)
     const stat = statSync(resolved)
-    return { name: path.basename(resolved), path: resolved, size: stat.size, createdAt: stat.mtimeMs }
+    const manual = fileName.startsWith('manual-')
+    // 元数据顺手补一行，列表里才能显示备注名与来源
+    this.#stmt(
+      'INSERT OR REPLACE INTO backup_meta (name, label, manual, created_at) VALUES (?, ?, ?, ?)'
+    ).run(fileName, '', manual ? 1 : 0, stat.mtimeMs)
+    return { name: path.basename(resolved), path: resolved, size: stat.size, createdAt: stat.mtimeMs, manual }
+  }
+
+  /** 手动备份：不受自动保留份数限制，只有用户手动删除才会消失 */
+  backupManual(label = '') {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const item = this.backup(`manual-${stamp}.db`)
+    const clean = String(label || '').trim().slice(0, 60)
+    if (clean) this.renameBackup(item.name, clean)
+    return { ...item, label: clean }
+  }
+
+  /** 备份显示名（只改元数据，不动文件名，避免下载/恢复路径失效） */
+  renameBackup(name, label) {
+    const item = this.backupFile(name)
+    const clean = String(label || '').trim().slice(0, 60)
+    this.#stmt(
+      `INSERT INTO backup_meta (name, label, manual, created_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(name) DO UPDATE SET label = excluded.label`
+    ).run(item.name, clean, item.name.startsWith('manual-') ? 1 : 0, item.createdAt)
+    return { ...item, label: clean, manual: item.name.startsWith('manual-') }
+  }
+
+  /** 备份策略：自动备份开关 / 间隔小时 / 自动备份保留份数（手动备份不受限） */
+  getBackupPolicy() {
+    let data = {}
+    try {
+      data = JSON.parse(this.getSetting('backupPolicy') || '{}') || {}
+    } catch {
+      data = {}
+    }
+    const enabled = typeof data.enabled === 'boolean' ? data.enabled : config.backup.intervalHours > 0
+    const hours = Number(data.intervalHours)
+    const keep = Number(data.keep)
+    return {
+      enabled,
+      intervalHours: Number.isFinite(hours) ? Math.min(720, Math.max(1, Math.trunc(hours))) : Math.max(1, config.backup.intervalHours),
+      keep: Number.isFinite(keep) ? Math.min(365, Math.max(1, Math.trunc(keep))) : Math.max(1, config.backup.keep),
+    }
+  }
+
+  setBackupPolicy(patch = {}) {
+    const current = this.getBackupPolicy()
+    const next = {
+      enabled: patch.enabled === undefined ? current.enabled : Boolean(patch.enabled),
+      intervalHours: patch.intervalHours === undefined
+        ? current.intervalHours
+        : Math.min(720, Math.max(1, Math.trunc(Number(patch.intervalHours) || current.intervalHours))),
+      keep: patch.keep === undefined
+        ? current.keep
+        : Math.min(365, Math.max(1, Math.trunc(Number(patch.keep) || current.keep))),
+    }
+    this.setSetting('backupPolicy', JSON.stringify(next))
+    return next
   }
 
   /**
@@ -2127,13 +2408,21 @@ export class Store {
 
   listBackups() {
     this.ensureBackupDir()
+    const meta = new Map(this.#stmt('SELECT name, label, manual FROM backup_meta').all().map((row) => [row.name, row]))
     return readdirSync(config.backup.dir)
-      .filter((name) => name.startsWith('backup-') && /^[A-Za-z0-9._-]{1,120}\.db$/.test(name))
+      .filter((name) => /^(?:backup|manual)-[A-Za-z0-9._-]{1,110}\.db$/.test(name))
       .map((name) => {
         const file = path.join(config.backup.dir, name)
         try {
           const stat = statSync(file)
-          return { name, size: stat.size, createdAt: stat.mtimeMs }
+          const row = meta.get(name)
+          return {
+            name,
+            size: stat.size,
+            createdAt: stat.mtimeMs,
+            manual: row ? Boolean(row.manual) : name.startsWith('manual-'),
+            label: row?.label || '',
+          }
         } catch {
           // 文件可能在列目录与 stat 之间被删掉
           return null
@@ -2162,6 +2451,7 @@ export class Store {
     } catch {
       throw Object.assign(new Error('备份不存在'), { status: 404 })
     }
+    this.#stmt('DELETE FROM backup_meta WHERE name = ?').run(path.basename(resolved))
     return true
   }
 
@@ -2177,13 +2467,17 @@ export class Store {
     }
   }
 
-  /** 只保留最新 keep 份，返回被删掉的文件名 */
-  pruneBackups(keep = config.backup.keep) {
+  /**
+   * 只清理自动备份：手动备份由用户自己删除，不受份数上限约束。
+   * 返回被删掉的文件名。
+   */
+  pruneAutoBackups(keep = this.getBackupPolicy().keep) {
     const limit = Math.max(1, Number(keep) || 1)
-    const doomed = this.listBackups().slice(limit)
+    const doomed = this.listBackups().filter((item) => !item.manual).slice(limit)
     for (const item of doomed) {
       try {
         unlinkSync(path.join(config.backup.dir, item.name))
+        this.#stmt('DELETE FROM backup_meta WHERE name = ?').run(item.name)
       } catch {
         /* 单个删除失败不影响其它 */
       }

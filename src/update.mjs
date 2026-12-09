@@ -81,6 +81,7 @@ const baseInfo = () => ({
   hasUpdate: false,
   releaseName: '',
   releaseUrl: '',
+  downloadUrl: '',
   publishedAt: 0,
   notes: '',
   repo: config.update.repo,
@@ -108,6 +109,7 @@ const readManifest = async () => {
     latest: String(version).replace(/^[vV]/, ''),
     releaseName: String(body.name ?? ''),
     releaseUrl: String(body.url ?? body.html_url ?? ''),
+    downloadUrl: String(body.downloadUrl ?? body.zip ?? body.url ?? ''),
     publishedAt: Date.parse(body.publishedAt ?? body.published_at ?? '') || 0,
     notes: truncate(body.notes ?? body.body ?? ''),
   }
@@ -136,10 +138,17 @@ const readGitHub = async () => {
   const body = await res.json()
   const version = body.tag_name ?? body.name ?? ''
   if (!parseVersion(version)) throw new Error('发布页的 tag 不是合法版本号')
+  // 优先用 Release 里上传的 zip 资产；没有就退回 GitHub 的源码归档
+  const assets = Array.isArray(body.assets) ? body.assets : []
+  const asset = assets.find((item) => /\.zip$/i.test(String(item?.name ?? '')) && Number(item?.size ?? 0) > 0)
   return {
     latest: String(version).replace(/^[vV]/, ''),
     releaseName: String(body.name ?? ''),
     releaseUrl: String(body.html_url ?? ''),
+    downloadUrl: String(asset?.browser_download_url ?? '') ||
+      String(body.zipball_url ?? '') ||
+      `https://github.com/${config.update.repo}/archive/refs/tags/${body.tag_name}.zip`,
+    assetName: String(asset?.name ?? ''),
     publishedAt: Date.parse(body.published_at ?? '') || 0,
     notes: truncate(body.body ?? ''),
   }

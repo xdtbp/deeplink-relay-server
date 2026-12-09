@@ -99,7 +99,7 @@ try {
   console.log('限额切换')
   const first = await call('/api/v1/proxy/v1/chat/completions', {
     method: 'POST',
-    body: JSON.stringify({ model: 'deepseek-web', stream: false, messages: [{ role: 'user', content: '你好' }] }),
+    body: JSON.stringify({ model: 'DeepSeek-Chat', stream: false, messages: [{ role: 'user', content: '你好' }] }),
   })
   await check('两个账号都限额时返回 429', () => {
     assert.equal(first.status, 429)
@@ -116,7 +116,11 @@ try {
   })
 
   console.log('非聊天接口')
-  const models = await call('/api/v1/proxy/models')
+  // /models 现在由中继本地应答（避免客户端误判出口不可用），用真正会转发到上游的路径验证
+  const models = await call('/api/v1/proxy/v1/files', {
+    method: 'POST',
+    body: JSON.stringify({ model: 'DeepSeek-Chat' }),
+  })
   await check('提示可读错误而不是“上游地址不合法”', () => {
     assert.equal(models.status, 400)
     assert.equal(models.data.code, 'dsweb_chat_only')
@@ -127,7 +131,7 @@ try {
   const hitsBefore = createHits
   const second = await call('/api/v1/proxy/v1/chat/completions', {
     method: 'POST',
-    body: JSON.stringify({ model: 'deepseek-web', stream: false, messages: [{ role: 'user', content: '再来' }] }),
+    body: JSON.stringify({ model: 'DeepSeek-Chat', stream: false, messages: [{ role: 'user', content: '再来' }] }),
   })
   await check('冷却期内不再打官方接口', () => {
     assert.equal(second.status, 429)
@@ -138,7 +142,7 @@ try {
   await call('/api/v1/dsweb/accounts/' + a.data.id, { method: 'PUT', body: JSON.stringify({ clearLimit: true }) })
   const third = await call('/api/v1/proxy/v1/chat/completions', {
     method: 'POST',
-    body: JSON.stringify({ model: 'deepseek-web', stream: false, messages: [{ role: 'user', content: '再试' }] }),
+    body: JSON.stringify({ model: 'DeepSeek-Chat', stream: false, messages: [{ role: 'user', content: '再试' }] }),
   })
   await check('解除的账号会被再次尝试', () => {
     assert.equal(third.status, 429)

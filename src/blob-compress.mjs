@@ -437,8 +437,3 @@ export const listAttachmentBackups = () => {
   return out.sort((a, b) => b.createdAt - a.createdAt).slice(0, 20)
 }
 
-export const cleanupBackup = (dir) => {
-  if (!dir.startsWith(path.join(config.backup.dir, 'attachments-'))) return false
-  rmSync(dir, { recursive: true, force: true })
-  return true
-}
