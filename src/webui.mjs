@@ -5735,9 +5735,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       if (!confirm(msg)) return
       try {
         if (chatSource === 'local') {
-          var method = chatMode === '1' ? 'DELETE' : 'POST'
-          var path = '/web/chats/' + encodeURIComponent(chat.id) + (chatMode === '1' ? '?purge=1' : '/trash')
-          await api(path, { method: method, body: method === 'POST' ? '{}' : undefined })
+          var path = '/web/chats/' + encodeURIComponent(chat.id) + (chatMode === '1' ? '?purge=1' : '')
+          await api(path, { method: 'DELETE' })
         } else {
           await api('/api/v1/client/sessions/' + encodeURIComponent(chatSource) + '/' + encodeURIComponent(chat.id) + '/actions', {
             method: 'POST', body: JSON.stringify({ action: 'delete' }),
@@ -6973,8 +6972,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     btn.textContent = '处理中…'
     try {
       for (var i = 0; i < ids.length; i += 1) {
-        var path = '/web/chats/' + encodeURIComponent(ids[i]) + (chatMode === '1' ? '?purge=1' : '/trash')
-        await api(path, { method: chatMode === '1' ? 'DELETE' : 'POST', body: chatMode === '1' ? undefined : '{}' })
+        var path = '/web/chats/' + encodeURIComponent(ids[i]) + (chatMode === '1' ? '?purge=1' : '')
+        await api(path, { method: 'DELETE' })
       }
       toast('已处理 ' + ids.length + ' 条')
       multiMode = false

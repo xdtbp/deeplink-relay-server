@@ -6,13 +6,13 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.21.1-2f81f7" />
+  <img alt="version" src="https://img.shields.io/badge/version-2.21.2-2f81f7" />
   <img alt="node" src="https://img.shields.io/badge/node-%3E%3D22.13-339933" />
   <img alt="database" src="https://img.shields.io/badge/database-SQLite%20%2B%20WAL-003b57" />
   <img alt="license" src="https://img.shields.io/badge/license-private-lightgrey" />
 </p>
 
-> 当前版本：**2.21.1**（2026-12-11）
+> 当前版本：**2.21.2**（2026-12-11）
 >
 > 公开仓库：<https://github.com/xdtbp/deeplink-relay-server>  
 > 私有仓库：<https://github.com/xdtbp/deeplink-relay-server-private>
@@ -169,7 +169,7 @@ RELAY_PORT=8443 RELAY_HOST=127.0.0.1 node src/server.mjs
 
 ### 使用发布包
 
-1. 从 [Releases](https://github.com/xdtbp/deeplink-relay-server/releases) 下载 `deeplink-relay-server-2.21.1-run.zip`。
+1. 从 [Releases](https://github.com/xdtbp/deeplink-relay-server/releases) 下载 `deeplink-relay-server-2.21.2-run.zip`。
 2. 解压后双击 `启动-无窗口.vbs`（Windows 后台启动），或执行 `start-windows.bat`（前台）。
 3. 浏览器打开 `http://127.0.0.1:8443/`，用控制台打印的管理员密码登录。
 4. 在「上游接口」添加官方 API、DSH 账号、DS 网页账号或第三方网关。
@@ -242,8 +242,8 @@ data/
 
 ## 更新与发布
 
-- 当前版本：**2.21.1**。
-- 发布物：`deeplink-relay-server-2.21.1-run.zip`（Windows 开箱运行，自带 Node）与 `deeplink-relay-server-2.21.1-src.zip`（干净源码）。
+- 当前版本：**2.21.2**。
+- 发布物：`deeplink-relay-server-2.21.2-run.zip`（Windows 开箱运行，自带 Node）与 `deeplink-relay-server-2.21.2-src.zip`（干净源码）。
 - 下载：<https://github.com/xdtbp/deeplink-relay-server/releases>（私有仓库使用对应的 private Releases）。
 - 手动检查：WebUI「设置 → 版本更新」。
 - 自动更新：设置 `RELAY_UPDATE_AUTO=1` 后启用；**默认关闭**（`0`）。

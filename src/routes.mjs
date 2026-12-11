@@ -403,7 +403,7 @@ const adminSessionRoutes = async (req, res, url, ctx, auth) => {
 
   // 兼容 WebUI 的显式「移入回收站」路径； generic DELETE /web/chats/:id 也保留为软删除
   const trashOne = url.pathname.match(/^\/web\/chats\/([^/]+)\/trash$/)
-  if (trashOne && req.method === 'DELETE') {
+  if (trashOne && (req.method === 'DELETE' || req.method === 'POST')) {
     if (!isAdmin(auth)) {
       fail(req, res, 403, 'forbidden', '需要管理员权限')
       return
