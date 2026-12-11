@@ -1,0 +1,739 @@
+{
+  "name": "deeplink-client-api",
+  "version": 3,
+  "status": "design-draft",
+  "basePath": "/api/v1/client",
+  "generatedFor": "客户端 AI 适配",
+  "conventions": {
+    "auth": [
+      "Authorization: Bearer <token>",
+      "x-relay-token: <token>"
+    ],
+    "envelope": {
+      "ok": "boolean",
+      "data": "object|null",
+      "error": "null | { code, message, messageEn?, retryable, retryAfterMs?, details?, actions? }",
+      "meta": "{ api: 3, server: { name, version, time, requestId } }"
+    },
+    "etag": "GET sources/identity/models/balance/sessions 支持 ETag + If-None-Match → 304",
+    "pagination": "cursor 分页：?limit<=200&cursor=opaque，响应含 nextCursor(可空)、total",
+    "idempotency": "POST /chat 与 POST /jobs 支持 Idempotency-Key 头，重复请求返回同一结果",
+    "unknownFields": "客户端必须忽略未知字段与未知枚举值",
+    "sourcePathParam": "路径里的 source 冒号可编码为 %3A；等价于查询参数 ?source="
+  },
+  "sources": {
+    "idFormat": {
+      "local": "local",
+      "relay": "relay",
+      "ds": "ds:<accountId>"
+    },
+    "object": {
+      "id": "string",
+      "kind": "local|relay|ds",
+      "label": "string（本地 / 中继名称 / DS 备注名）",
+      "shortLabel": "string（<=6 字符，超长已省略）",
+      "order": "number",
+      "enabled": "boolean（只有 enabled 的出现在列表）",
+      "avatarUrl": "string（签名图片 URL，可直接用于 img）",
+      "capabilities": {
+        "listSessions": "boolean",
+        "readSession": "boolean",
+        "sendMessages": "boolean",
+        "stream": "boolean",
+        "copyMode": "boolean",
+        "attachments": "boolean",
+        "models": "boolean",
+        "balance": "boolean",
+        "refreshList": "none|auto|manual",
+        "transferIn": "array<upload|download|replay>",
+        "transferOut": "array<upload|download>"
+      },
+      "status": {
+        "state": "ready|syncing|error|expired",
+        "message": "string",
+        "lastError": "string"
+      },
+      "sessionCount": "number",
+      "lastSyncAt": "number(ms)"
+    }
+  },
+  "identity": {
+    "effective": {
+      "displayName": "string",
+      "avatarUrl": "string",
+      "origin": "local|relay|ds:<id>"
+    },
+    "localUser": {
+      "username": "string",
+      "displayName": "string",
+      "avatarUrl": "string"
+    },
+    "relay": {
+      "name": "string",
+      "avatarUrl": "string"
+    },
+    "dsAccounts": [
+      {
+        "accountId": "string",
+        "label": "string",
+        "avatarUrl": "string",
+        "available": "boolean"
+      }
+    ],
+    "options": [
+      "local",
+      "relay",
+      "ds:<id>"
+    ]
+  },
+  "session": {
+    "id": "string",
+    "title": "string",
+    "source": "local|relay|ds:<id>",
+    "sourceKind": "local|relay|ds",
+    "sourceLabel": "string（侧边栏来源徽标文案）",
+    "createdAt": "number(ms)",
+    "updatedAt": "number(ms)",
+    "size": "number(bytes)",
+    "messageCount": "number",
+    "attachmentCount": "number",
+    "pinned": "boolean",
+    "imported": "boolean",
+    "link": {
+      "source": "local|relay|ds:<id>",
+      "remoteId": "string"
+    },
+    "capabilities": {
+      "read": "boolean",
+      "transfer": "boolean",
+      "delete": "boolean",
+      "rename": "boolean"
+    }
+  },
+  "job": {
+    "id": "string",
+    "kind": "transfer|import|export|pull|compress",
+    "status": "queued|running|awaiting_input|paused|done|cancelled|error",
+    "phase": "planning|preparing|transferring|uploading|downloading|replaying|finalizing|awaiting_upload",
+    "spec": "object（创建时请求体原样）",
+    "plan": "object|null（transfer/import 规划结果）",
+    "progress": {
+      "total": "number",
+      "done": "number",
+      "unit": "message|session|byte|file",
+      "percent": "number|null",
+      "etaSec": "number|null"
+    },
+    "prompts": "array<Prompt>（status=awaiting_input 时非空）",
+    "result": "object|null（kind 相关：created/updated/skipped/failed/errors/sessionIdMap/downloadUrl…）",
+    "events": [
+      {
+        "seq": "number",
+        "at": "number",
+        "level": "info|warn|error",
+        "code": "string",
+        "message": "string",
+        "data": "object"
+      }
+    ],
+    "actions": {
+      "confirm": "boolean",
+      "cancel": "boolean",
+      "pause": "boolean",
+      "download": "boolean"
+    },
+    "createdAt": "number",
+    "startedAt": "number",
+    "finishedAt": "number"
+  },
+  "prompt": {
+    "id": "string",
+    "code": "string（客户端无需识别，仅用于日志）",
+    "level": "info|warning|error",
+    "title": "string",
+    "message": "string",
+    "options": [
+      {
+        "id": "string",
+        "label": "string",
+        "style": "primary|danger|ghost|default"
+      }
+    ],
+    "defaultOption": "string",
+    "requiresInput": "boolean",
+    "blocking": "boolean",
+    "timeoutSec": "number（0=不超时）",
+    "data": "object"
+  },
+  "chat": {
+    "request": {
+      "source": "local|relay|ds:<id>",
+      "sessionId": "string|null",
+      "model": "string（local/relay 必填；ds 固定 ds-chat）",
+      "copyMode": "auto|on|off",
+      "stream": "boolean",
+      "messages": [
+        {
+          "role": "user",
+          "content": "string",
+          "attachments": [
+            "att_xxx"
+          ]
+        }
+      ]
+    },
+    "sseEvents": {
+      "meta": {
+        "sessionId": "string",
+        "source": "string",
+        "model": "string",
+        "createdAt": "number"
+      },
+      "delta": {
+        "text": "string"
+      },
+      "thinking": {
+        "text": "string"
+      },
+      "done": {
+        "sessionId": "string",
+        "messageId": "string",
+        "title": "string",
+        "contextPolicy": "none|session|client",
+        "usage": "object|null"
+      },
+      "error": {
+        "code": "string",
+        "message": "string",
+        "retryable": "boolean",
+        "retryAfterMs": "number|null"
+      }
+    },
+    "contextPolicyBySource": {
+      "local": "client",
+      "relay": "session",
+      "ds": "none"
+    }
+  },
+  "endpoints": [
+    {
+      "id": "bootstrap",
+      "method": "GET",
+      "path": "/api/v1/client/bootstrap",
+      "query": {
+        "include": "sources,identity,matrix（可选，默认全含）"
+      },
+      "response": {
+        "api": {
+          "version": 3,
+          "minClient": 3,
+          "features": "FeatureFlags",
+          "deprecations": []
+        },
+        "identity": "Identity",
+        "sources": [
+          "Source"
+        ],
+        "defaults": {
+          "source": "local",
+          "autoRefreshOnSwitch": true,
+          "copyMode": "auto",
+          "transferPolicy": {
+            "onConflict": "ask",
+            "includeAttachments": true
+          }
+        },
+        "limits": {
+          "sessionsPageMax": 200,
+          "messageMaxBytes": 262144,
+          "attachmentMaxBytes": 26214400,
+          "maxDsAccounts": 20
+        },
+        "transferMatrix": "TransferMatrix",
+        "server": {
+          "name": "string",
+          "version": "string",
+          "time": "number"
+        }
+      }
+    },
+    {
+      "id": "sources.list",
+      "method": "GET",
+      "path": "/api/v1/client/sources",
+      "response": {
+        "sources": [
+          "Source"
+        ],
+        "disabledCount": "number",
+        "updatedAt": "number"
+      }
+    },
+    {
+      "id": "identity.get",
+      "method": "GET",
+      "path": "/api/v1/client/identity",
+      "response": "Identity"
+    },
+    {
+      "id": "identity.put",
+      "method": "PUT",
+      "path": "/api/v1/client/identity",
+      "request": {
+        "displayName": "string",
+        "avatarSource": "local|relay|ds:<id>"
+      },
+      "response": "Identity"
+    },
+    {
+      "id": "avatar.get",
+      "method": "GET",
+      "path": "/api/v1/client/avatar",
+      "query": {
+        "source": "local|relay|ds:<id>",
+        "v": "版本号（缓存）",
+        "exp": "过期时间",
+        "sig": "签名"
+      },
+      "responseBinary": "image/png|image/jpeg|image/webp"
+    },
+    {
+      "id": "sessions.list",
+      "method": "GET",
+      "path": "/api/v1/client/sessions",
+      "query": {
+        "source": "必填",
+        "refresh": "auto|force|never",
+        "maxAgeSec": "number(默认60)",
+        "q": "string",
+        "limit": "number",
+        "cursor": "string",
+        "include": "meta,counts,source"
+      },
+      "response": {
+        "source": "string",
+        "sourceLabel": "string",
+        "sourceKind": "string",
+        "refreshedAt": "number",
+        "stale": "boolean",
+        "total": "number",
+        "sessions": [
+          "Session"
+        ],
+        "nextCursor": "string|null"
+      }
+    },
+    {
+      "id": "sessions.detail",
+      "method": "GET",
+      "path": "/api/v1/client/sessions/:source/:id",
+      "query": {
+        "include": "messages,attachments,meta"
+      },
+      "response": {
+        "session": "Session",
+        "messages": [
+          "Message"
+        ],
+        "truncated": "boolean"
+      }
+    },
+    {
+      "id": "sessions.meta",
+      "method": "GET",
+      "path": "/api/v1/client/sessions/:source/:id/meta",
+      "response": {
+        "id": "string",
+        "title": "string",
+        "source": "string",
+        "sourceLabel": "string",
+        "sourceKind": "string",
+        "size": "number",
+        "sizeText": "string",
+        "messageCount": "number",
+        "attachmentCount": "number",
+        "attachmentBytes": "number",
+        "createdAt": "number",
+        "updatedAt": "number",
+        "imported": "boolean",
+        "link": "object|null",
+        "transferHistory": [
+          {
+            "from": "string",
+            "to": "string",
+            "at": "number",
+            "mode": "string"
+          }
+        ],
+        "model": "string",
+        "official": "object|null",
+        "stale": "boolean"
+      }
+    },
+    {
+      "id": "models.list",
+      "method": "GET",
+      "path": "/api/v1/client/models",
+      "query": {
+        "source": "local|relay|ds:<id>"
+      },
+      "response": {
+        "source": "string",
+        "models": [
+          {
+            "id": "string",
+            "name": "string",
+            "context": "number",
+            "type": "chat|embedding",
+            "available": "boolean"
+          }
+        ],
+        "dsChat": "null | { id: 'ds-chat', name: 'DS 网页对话', onlyIn: 'ds' }"
+      }
+    },
+    {
+      "id": "balance.get",
+      "method": "GET",
+      "path": "/api/v1/client/balance",
+      "query": {
+        "source": "local|relay|ds:<id>",
+        "refresh": "1|0"
+      },
+      "response": {
+        "source": "string",
+        "available": "boolean",
+        "currency": "string",
+        "summary": "string",
+        "fields": [
+          {
+            "key": "string",
+            "label": "string",
+            "value": "string",
+            "unit": "string"
+          }
+        ],
+        "fetchedAt": "number",
+        "stale": "boolean",
+        "refreshable": "boolean",
+        "note": "string"
+      }
+    },
+    {
+      "id": "chat.send",
+      "method": "POST",
+      "path": "/api/v1/client/chat",
+      "request": "ChatRequest",
+      "response": "SSE（stream=true）或 { sessionId, messageId, content, thinking, title }"
+    },
+    {
+      "id": "attachments.upload",
+      "method": "POST",
+      "path": "/api/v1/client/attachments",
+      "contentType": "multipart/form-data",
+      "fields": {
+        "file": "binary",
+        "name": "string?",
+        "mime": "string?",
+        "sourceHint": "string?"
+      },
+      "response": {
+        "id": "att_xxx",
+        "name": "string",
+        "mime": "string",
+        "size": "number",
+        "isImage": "boolean",
+        "url": "string",
+        "expiresAt": "number"
+      }
+    },
+    {
+      "id": "jobs.create",
+      "method": "POST",
+      "path": "/api/v1/client/jobs",
+      "request": {
+        "kind": "transfer|import|export|pull|compress",
+        "transfer": {
+          "from": {
+            "source": "string",
+            "sessionIds": [
+              "string"
+            ],
+            "all": "boolean"
+          },
+          "to": {
+            "source": "string"
+          },
+          "mode": "copy|move",
+          "policy": {
+            "onConflict": "ask|overwrite|new|skip",
+            "includeAttachments": "boolean",
+            "preserveTimestamps": "boolean"
+          }
+        },
+        "import": {
+          "target": {
+            "source": "local"
+          },
+          "options": {
+            "tagSource": "auto|none",
+            "onConflict": "ask|overwrite|new|skip"
+          }
+        },
+        "export": {
+          "scope": {
+            "source": "local",
+            "sessionIds": "array|null"
+          },
+          "format": "deepseek-zip|ndjson"
+        },
+        "pull": {
+          "source": "ds:<id>",
+          "scope": "list|attachments|all"
+        },
+        "compress": {
+          "preset": "balanced|extreme|custom",
+          "speed": "fast|normal|eco"
+        }
+      },
+      "response202": {
+        "job": "Job",
+        "upload": "null | { method, url, maxBytes, contentType }"
+      }
+    },
+    {
+      "id": "jobs.get",
+      "method": "GET",
+      "path": "/api/v1/client/jobs/:id",
+      "query": {
+        "afterSeq": "number",
+        "include": "plan,result,events"
+      },
+      "response": {
+        "job": "Job",
+        "events": [
+          "JobEvent"
+        ],
+        "lastSeq": "number"
+      }
+    },
+    {
+      "id": "jobs.inputs",
+      "method": "POST",
+      "path": "/api/v1/client/jobs/:id/inputs",
+      "request": {
+        "inputs": [
+          {
+            "promptId": "string",
+            "optionId": "string"
+          }
+        ],
+        "applyToAll": "boolean"
+      },
+      "response202": {
+        "job": "Job"
+      }
+    },
+    {
+      "id": "jobs.cancel",
+      "method": "POST",
+      "path": "/api/v1/client/jobs/:id/cancel",
+      "response202": {
+        "job": "Job"
+      }
+    },
+    {
+      "id": "jobs.upload",
+      "method": "PUT",
+      "path": "/api/v1/client/jobs/:id/upload",
+      "contentType": "application/zip",
+      "note": "import 专用，流式上传，任务随后自动开始"
+    },
+    {
+      "id": "jobs.download",
+      "method": "GET",
+      "path": "/api/v1/client/jobs/:id/download",
+      "responseBinary": "application/zip|application/x-ndjson",
+      "note": "export 完成后下载产物"
+    },
+    {
+      "id": "storage.get",
+      "method": "GET",
+      "path": "/api/v1/client/storage",
+      "response": {
+        "total": "number",
+        "breakdown": [
+          {
+            "key": "string",
+            "label": "string",
+            "bytes": "number",
+            "files": "number",
+            "refs": "number?",
+            "items": "array?"
+          }
+        ],
+        "unknown": [
+          {
+            "path": "string",
+            "bytes": "number",
+            "hint": "string"
+          }
+        ],
+        "reclaimable": {
+          "bytes": "number",
+          "items": [
+            "string"
+          ]
+        },
+        "scannedAt": "number"
+      }
+    },
+    {
+      "id": "events.stream",
+      "method": "GET",
+      "path": "/api/v1/client/events",
+      "query": {
+        "since": "number|Last-Event-ID"
+      },
+      "response": "SSE: source.updated | identity.updated | job.progress | session.updated | heartbeat"
+    }
+  ],
+  "jobEvent": {
+    "seq": "number",
+    "at": "number",
+    "level": "info|warn|error",
+    "code": "string",
+    "message": "string",
+    "data": "object"
+  },
+  "transferMatrix": [
+    {
+      "from": "local",
+      "to": "relay",
+      "mode": "upload",
+      "supported": true,
+      "clientWork": true
+    },
+    {
+      "from": "relay",
+      "to": "local",
+      "mode": "download",
+      "supported": true,
+      "clientWork": true
+    },
+    {
+      "from": "ds",
+      "to": "local",
+      "mode": "download",
+      "supported": true,
+      "clientWork": true
+    },
+    {
+      "from": "ds",
+      "to": "relay",
+      "mode": "download",
+      "supported": true,
+      "clientWork": true
+    },
+    {
+      "from": "relay",
+      "to": "ds",
+      "mode": "replay",
+      "supported": true,
+      "clientWork": false,
+      "warnings": [
+        "重放会消耗 DS 额度",
+        "生成内容可能与原回复有出入"
+      ]
+    },
+    {
+      "from": "local",
+      "to": "ds",
+      "mode": "replay",
+      "supported": true,
+      "clientWork": false,
+      "experimental": true,
+      "warnings": [
+        "无法逆向上传官方历史，只能逐条重发用户内容",
+        "助手回复会重新生成，可能与原内容不同",
+        "会消耗额度"
+      ]
+    },
+    {
+      "from": "local",
+      "to": "local",
+      "supported": false
+    },
+    {
+      "from": "relay",
+      "to": "relay",
+      "supported": false
+    },
+    {
+      "from": "ds",
+      "to": "ds",
+      "mode": "replay",
+      "supported": true,
+      "clientWork": false,
+      "note": "跨账号才有效；同账号不支持",
+      "warnings": [
+        "需要逐条重发，耗时较长",
+        "会消耗额度"
+      ]
+    }
+  ],
+  "errorCodes": {
+    "unauthorized": 401,
+    "forbidden": 403,
+    "not_found": 404,
+    "source_unavailable": 409,
+    "source_disabled": 409,
+    "source_scope_violation": 403,
+    "model_not_allowed_for_source": 409,
+    "transfer_unsupported": 409,
+    "conflict": 409,
+    "job_busy": 409,
+    "job_finished": 409,
+    "awaiting_input": 409,
+    "rate_limited": 429,
+    "payload_too_large": 413,
+    "unsupported_format": 415,
+    "internal_error": 500
+  },
+  "featureFlags": {
+    "sources": true,
+    "multiDsAccounts": true,
+    "sourceTags": true,
+    "transfer": {
+      "download": true,
+      "upload": true,
+      "replay": true
+    },
+    "jobs": true,
+    "events": true,
+    "avatars": true,
+    "copyMode": true,
+    "streaming": true,
+    "dsChatModel": true
+  },
+  "requirementMap": {
+    "sidebarSourceBadge": "Session.sourceKind + Session.sourceLabel（随备注名变化）",
+    "sessionDetailDialog": "GET sessions/:source/:id/meta",
+    "importTagAsDs": "POST jobs kind=import, options.tagSource=auto → result.matchedDs",
+    "separateHistories": "source 隔离 + source_scope_violation",
+    "dsToLocalTransfer": "POST jobs kind=transfer, matrix download",
+    "localToDsReplay": "POST jobs kind=transfer, matrix replay(experimental) + prompts",
+    "progressBar": "Job.progress.percent / done / total / phase",
+    "confirmDialogs": "Job.prompts + POST jobs/:id/inputs",
+    "switchRefresh": "GET sessions?refresh=force + defaults.autoRefreshOnSwitch",
+    "dsShellChat": "POST chat source=ds:<id>, contextPolicy=none",
+    "copyMode": "chat.copyMode",
+    "voiceUnchanged": "/api/v1/dsweb/voice/* 不变",
+    "dsAccountEnableToggle": "服务端 ds_accounts.enabled → GET sources 只返 enabled",
+    "dsChatModelHidden": "GET models 不含 ds-chat；非 ds 源返回 409 model_not_allowed_for_source",
+    "dsAvatar": "GET client/avatar?source=ds:<id> + identity.dsAccounts[].avatarUrl",
+    "balancePopup": "GET balance: summary + fields[]",
+    "storageAnalysis": "GET storage: breakdown + unknown + reclaimable",
+    "importExportLocalOnly": "jobs kind=import/export 固定 source=local",
+    "backupFullOnly": "/api/v1/backups/* 不变"
+  }
+}

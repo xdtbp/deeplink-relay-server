@@ -12,6 +12,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { config } from './config.mjs'
 import { runtimeSecret } from './crypto.mjs'
+import { compressImage } from './image-codec.mjs'
 
 const IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 const TEXT_EXT = new Set(['txt', 'md', 'csv', 'json', 'xml', 'log'])
@@ -211,6 +212,31 @@ export class FileArchive {
       data,
       mime: canInline ? mime : 'application/octet-stream',
       disposition: canInline ? 'inline' : 'attachment',
+    }
+  }
+
+  /**
+   * 附件缩略图（附件页用）。
+   * 按内容哈希缓存到 files/thumbs，原图被压缩替换后哈希变化会自然生成新缩略图。
+   */
+  async thumbnail(row, size = 360) {
+    if (!row?.is_image) return null
+    const sha = String(row.sha256 || row.storage_key || '')
+    if (!sha) return null
+    const side = Math.min(720, Math.max(120, Number(size) || 360))
+    const target = path.join(this.dir, 'thumbs', sha.slice(0, 2), `${sha}-${side}.webp`)
+    try {
+      return { data: await readFile(target), mime: 'image/webp' }
+    } catch { /* 还没生成 */ }
+    const src = this.blobPath(sha)
+    if (!existsSync(src)) return null
+    try {
+      const out = await compressImage(await readFile(src), { maxDim: side, quality: 70, format: 'webp', effort: 3 })
+      mkdirSync(path.dirname(target), { recursive: true })
+      await writeFile(target, out.data)
+      return { data: out.data, mime: 'image/webp' }
+    } catch {
+      return null
     }
   }
 

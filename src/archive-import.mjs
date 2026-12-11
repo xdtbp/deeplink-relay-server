@@ -26,6 +26,12 @@ export const openZipFile = (filePath) => {
   try {
     const size = fstatSync(fd).size
     if (size < 22) throw new Error('文件太小，不是有效的 zip')
+    // 防 zip 炸弹：条目数、中央目录体积、单条解压体积与总解压体积都有上限
+    const MAX_ENTRIES = 200_000
+    const MAX_CD = 64 * 1024 * 1024
+    const MAX_ENTRY = 256 * 1024 * 1024
+    const MAX_TOTAL = 2 * 1024 * 1024 * 1024
+    let totalOut = 0
 
     const tailLen = Math.min(size, 65558)
     const tail = Buffer.allocUnsafe(tailLen)
@@ -44,6 +50,8 @@ export const openZipFile = (filePath) => {
     const cdSize = tail.readUInt32LE(eocd + 12)
     const cdOffset = tail.readUInt32LE(eocd + 16)
     if (count === 0xffff || cdOffset === 0xffffffff) throw new Error('暂不支持 zip64 归档')
+    if (count > MAX_ENTRIES) throw new Error('zip 条目过多，已拒绝')
+    if (cdSize > MAX_CD) throw new Error('zip 中央目录过大，已拒绝')
 
     const cd = Buffer.allocUnsafe(cdSize)
     readSync(fd, cd, 0, cdSize, cdOffset)
@@ -71,6 +79,9 @@ export const openZipFile = (filePath) => {
       read(name) {
         const entry = entries.get(name)
         if (!entry) return null
+        if (entry.compSize > MAX_ENTRY || entry.rawSize > MAX_ENTRY) {
+          throw new Error('zip 内单个文件过大，已拒绝')
+        }
         const head = Buffer.allocUnsafe(30)
         readSync(fd, head, 0, 30, entry.localOffset)
         if (head.readUInt32LE(0) !== LOC_SIG) return null
@@ -79,9 +90,13 @@ export const openZipFile = (filePath) => {
         const start = entry.localOffset + 30 + lNameLen + lExtraLen
         const raw = Buffer.allocUnsafe(entry.compSize)
         readSync(fd, raw, 0, entry.compSize, start)
-        if (entry.method === 0) return raw
-        if (entry.method === 8) return inflateRawSync(raw)
-        return null
+        let data = null
+        if (entry.method === 0) data = raw
+        else if (entry.method === 8) data = inflateRawSync(raw, { maxOutputLength: MAX_ENTRY })
+        if (!data) return null
+        totalOut += data.length
+        if (totalOut > MAX_TOTAL) throw new Error('zip 解压总量超过上限，已拒绝')
+        return data
       },
       close() {
         try {

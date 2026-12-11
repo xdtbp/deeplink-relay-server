@@ -215,6 +215,20 @@ export const config = {
     timeoutMs: num(process.env.RELAY_UPDATE_TIMEOUT_MS, 8000),
     /** 检查结果缓存时长；GitHub 未认证只有 60 次/小时，别查太勤 */
     ttlMs: num(process.env.RELAY_UPDATE_TTL_MS, 6 * 3600_000),
+    /** 发布包没有 SHA256 时是否仍允许自动更新（默认拒绝，避免被投毒包覆盖代码） */
+    allowUnsigned: bool(process.env.RELAY_UPDATE_ALLOW_UNSIGNED, false),
+    /** 自动更新：检查到新版本后自动下载并重启；默认关闭，需显式开启 */
+    auto: bool(process.env.RELAY_UPDATE_AUTO, false),
+    /** 自动检查间隔（毫秒），默认 6 小时 */
+    autoIntervalMs: Math.max(10 * 60_000, num(process.env.RELAY_UPDATE_INTERVAL_MS, 6 * 3600_000)),
+    /** 允许执行更新的时间窗（HH:MM-HH:MM，支持跨天）；为空表示不限制 */
+    autoWindow: str(process.env.RELAY_UPDATE_WINDOW),
+    /** 优先使用的资产后缀；默认 -src.zip（仅代码，体积小），没有时回退任意 zip */
+    assetSuffix: str(process.env.RELAY_UPDATE_ASSET_SUFFIX, '-src.zip'),
+    /** 更新后等待 /healthz 正常的最长时间 */
+    healthTimeoutMs: Math.max(15_000, num(process.env.RELAY_UPDATE_HEALTH_TIMEOUT_MS, 90_000)),
+    /** 更新失败时是否自动恢复旧版本（程序文件 + 更新前数据库） */
+    rollback: bool(process.env.RELAY_UPDATE_ROLLBACK, true),
   },
 
   logLevel: str(process.env.RELAY_LOG_LEVEL, 'info'),

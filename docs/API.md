@@ -162,6 +162,8 @@ x-request-id, idempotency-key
 
 检查是否有新版本。默认走 6 小时缓存；`?force=1` 强制刷新（仅管理员）。只读元数据，不下载、不替换文件。
 
+自动更新相关字段：`auto`（是否开启自动更新）、`assetSuffix`（优先资产后缀，默认 `-src.zip`）、`window`（允许更新的时间窗）；`POST /api/v1/system/update/apply` 的 `GET` 返回持久化的更新状态（`data/updates/state.json`）。
+
 ```json
 {
   "ok": true,
@@ -761,14 +763,59 @@ DS 上游可以在「已配置的上游」里**停用**：停用后只保留官�
 （`https://files.deepseek.com/api`，图片用 `ty=p`、其它文件用 `ty=r`）下载并写入本地归档，
 消息里的 `files[].id` 换成 `file_…` 本地 id，`archived: true`，`remoteId` 保留官方 id。
 已下载过的官方 id 记录在 `app_files.remote_id`，重复拉取直接复用、不会重复下载。
+下载失败时按 429/5xx/网络错误退避重试（最多 3 次），`400/401/403/404` 才换另一种 `ty`。
 所以从官方账号拉下来的会话也能被 `/api/v1/sync/export`、`/api/v1/export/deepseek.zip` 正常导出附件。
+
+### `GET /api/v1/dsweb/attachments`（附件归档情况）
+
+```json
+{ "scannedAt": 1797…, "sessions": 1740, "total": 926, "archived": 67, "missing": 859,
+  "pendingSessions": 833, "connected": true, "activeJob": "",
+  "top": [{ "id": "<会话 id>", "title": "…", "missing": 4 }] }
+```
+
+服务端会解压扫描本地会话正文统计「有官方 id、没有本地归档」的附件；结果缓存 60 秒
+（`?refresh=1` 强制重算）。`top` 只给缺失最多的 20 条会话。
+
+### `POST /api/v1/dsweb/backfill`（补齐缺失附件）
+
+```json
+{ "account": "dsa_…" }
+{ "ids": ["<本地会话 id>"], "account": "dsa_…" }
+```
+
+- 只处理「本地已有会话里附件没归档」的部分：重新读取官方会话 → 下载附件 → 写回归档并更新会话，
+  **不会新增会话、不会改写正文**；省略 `ids` 时扫描全部缺失会话。
+- 同一用户同时只能有一个任务；返回 `202 { job, total, pendingFiles }`，没有缺失时返回
+  `200 { job: "", total: 0, nothingTodo: true }`。
+- 任务进度用 `GET /api/v1/dsweb/pull/:jobId` 查询，`scope` 为 `files`；
+  新增字段 `backfill / backfillFiles / backfillFailed / pendingFiles`。
+
+> 定时/增量拉取也会在每轮结束前顺带补拉一批缺失附件（每用户 30 分钟最多一轮、每轮最多 80 条会话）。
+> 官方偶发返回空会话（限流/风控）时该条会被跳过并计入 `skipped`，不会清空本地内容。
+
+### `GET /api/v1/files/attachments`（附件页：全部附件 + 搜索）
+
+```json
+{ "total": 303, "limit": 60, "offset": 0, "q": "webp", "kind": "image",
+  "files": [{ "id": "file_…", "name": "image.png", "mime": "image/webp", "size": 82414,
+    "isImage": true, "createdAt": 1796…, "remoteId": "",
+    "sessions": [{ "id": "<会话 id>", "title": "会话标题" }],
+    "url": "/api/v1/files/content?file_id=…&p=…&t=…&ty=i" }] }
+```
+
+- `q`：同时匹配**文件名**与**所属会话标题**（SQL LIKE，最长 120 字）；
+- `kind`：`image` / `file`，省略为全部；
+- `limit` 1–200（默认 60），`offset` 分页；`url` 是短期票据直链，可直接用于 `<img>` 或 `<a download>`。
+- 旧库没有 `app_file_refs` 索引时，首次请求会扫描会话正文重建一次（之后由写入自动维护）。
 
 ### `GET /api/v1/dsweb/pull/:jobId`
 
 ```json
 { "status": "running", "phase": "pulling", "account": "dsa_…", "total": 1474, "done": 320,
   "imported": 280, "merged": 30, "skipped": 8, "failed": 2,
-  "files": 120, "fileFailed": 0, "errors": ["…"], "fileErrors": [] }
+  "files": 120, "fileFailed": 0, "backfill": 0, "backfillFiles": 0, "backfillFailed": 0,
+  "pendingFiles": 0, "errors": ["…"], "fileErrors": [] }
 ```
 
 `status` 为 `running` / `done` / `cancelled` / `error`。`POST /api/v1/dsweb/pull/:jobId/cancel` 请求取消
@@ -1503,6 +1550,12 @@ await relayFetch(server, '/api/v1/sync/ack', {
 ---
 
 ## 13. 版本与变更
+
+- `v2.18.3`：附件压缩改用**内置 sharp 编码器**（随包分发，不再要求用户安装 ffmpeg；ffmpeg 保留为可选兜底）。压缩仍走 `/api/v1/files/compress/plan|start`，`plan.codec` 会返回 `{ available, engine: 'sharp'|'ffmpeg', version }`。另修复附件页「下载/会话」按钮对齐，并在跳转会话后把左侧会话列表滚动到对应位置。
+
+- `v2.18.2`：**会话管理新增「附件」页**（`GET /api/v1/files/attachments`：全部附件、缩略图、按文件名/会话标题搜索、类型过滤、下载、回到会话；新增 `app_file_refs` 引用索引并自动维护）。**附件补齐增强**：补齐请求遇到运行中任务时自动排队（不再 409）；自动补拉上限 80→300 会话/轮、间隔 30→10 分钟、节奏 1s→0.4s；补齐完成后把本地 `file_…` id 写回会话。
+
+- `v2.18.1`：修复**官方 DS 网页版附件拉取/补齐**。① 附件下载增加 429/5xx/网络错误退避重试（最多 3 次，尊重 `Retry-After`），签名过期自动 `fetch_files` 续签；② `mergePayloads` 按官方 id / 本地 id / 文件名+大小 合并消息附件，**已归档优先**，补齐后会把本地 `file_…` id 写回会话（此前本地优先会把新归档丢掉）；③ 新增 `GET /api/v1/dsweb/attachments`（统计已归档/缺失）与 `POST /api/v1/dsweb/backfill`（只补有官方 id、没本地归档的会话，`scope=files`，可取消），WebUI「官方聊天记录 → 拉取」新增「补齐缺失附件」按钮；④ 定时/增量拉取会顺带自动补拉（每用户 30 分钟最多一轮、每轮最多 80 条会话）；⑤ 官方返回空会话时跳过并计数，不覆盖本地内容。当前 ds_web 调用逻辑还在打磨，暂时不推荐使用。
 
 - `v2.18.0`：版本号由 2.17.0 升级到 2.18.0，用于验证「检查更新」链路（公开仓库 `xdtbp/deeplink-relay-server` 的 Release）；本次不改变运行时逻辑，仅版本号与发布/文档更新。当前 ds_web 调用逻辑还在打磨，暂时不推荐使用。
 

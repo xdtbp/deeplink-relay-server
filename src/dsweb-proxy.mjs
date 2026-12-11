@@ -1,4 +1,4 @@
-/**
+﻿/**
  * DeepSeek 网页版 → OpenAI / Anthropic 协议适配。
  *
  * 只覆盖「聊天」：把客户端消息拼成一段对话，创建临时 Web 会话，走 PoW + SSE，
@@ -184,12 +184,63 @@ const uploadImages = async (token, images) => {
 
 /* ------------------------------------------------------------ SSE 解析 */
 
+const safeText = (value, max = 300) => {
+  if (value == null) return ''
+  if (typeof value === 'string') return value.slice(0, max)
+  if (typeof value === 'number') return String(value)
+  if (Array.isArray(value)) return value.map((item) => safeText(item, max)).filter(Boolean).join(' / ').slice(0, max)
+  if (typeof value === 'object') {
+    for (const key of ['text', 'title', 'name', 'query', 'content', 'url', 'snippet']) {
+      if (typeof value[key] === 'string' && value[key]) return value[key].slice(0, max)
+    }
+  }
+  return ''
+}
+
+/** 联网搜索片段 → 客户端可渲染的块（与 conversationToPayload 保持同一结构） */
+const searchBlockOf = (fragment) => {
+  const type = String(fragment?.type ?? '')
+  if (type === 'TOOL_SEARCH') {
+    return {
+      type: 'search',
+      query: safeText(fragment.queries, 300),
+      results: (fragment.results ?? []).slice(0, 20).map((r) => ({
+        title: safeText(r?.title, 160),
+        url: safeText(r?.url, 600),
+        snippet: safeText(r?.snippet, 240),
+      })),
+    }
+  }
+  if (type === 'TOOL_IMAGE_SEARCH') {
+    return {
+      type: 'image_search',
+      query: safeText(fragment.queries, 200),
+      results: (fragment.results ?? []).slice(0, 20).map((r) => ({
+        title: safeText(r?.title, 160),
+        url: safeText(r?.source_page_url ?? r?.url, 600),
+        snippet: safeText(r?.snippet, 240),
+      })),
+    }
+  }
+  if (type === 'TOOL_OPEN') {
+    return { type: 'tool_open', name: safeText(fragment.title, 60) }
+  }
+  return null
+}
+
 export const applyPatch = (state, payload) => {
   if (!payload || typeof payload !== 'object') return
   if (payload.v?.response && !payload.p) {
     const response = payload.v.response
     const fragments = Array.isArray(response?.fragments) ? response.fragments : []
     for (const fragment of fragments) {
+      const block = searchBlockOf(fragment)
+      if (block) {
+        state.fragments.push({ type: block.type, content: '' })
+        state.searches.push(block)
+        state.onSearch?.(block)
+        continue
+      }
       const type = fragment?.type === 'THINK' ? 'thinking' : 'text'
       const content = String(fragment?.content ?? '')
       state.fragments.push({ type, content })
@@ -212,6 +263,13 @@ export const applyPatch = (state, payload) => {
   }
   if (payload.p === 'response/fragments' && Array.isArray(payload.v)) {
     for (const fragment of payload.v) {
+      const block = searchBlockOf(fragment)
+      if (block) {
+        state.fragments.push({ type: block.type, content: '' })
+        state.searches.push(block)
+        state.onSearch?.(block)
+        continue
+      }
       const type = fragment?.type === 'THINK' ? 'thinking' : 'text'
       const content = String(fragment?.content ?? '')
       state.fragments.push({ type, content })
@@ -237,14 +295,15 @@ export const applyPatch = (state, payload) => {
   }
 }
 
-const streamCompletion = async (token, sessionId, prompt, refFileIds, { thinking, search }, handlers) => {
+const streamCompletion = async (token, sessionId, prompt, refFileIds, { thinking, search, parentMessageId = null }, handlers) => {
   const pow = await createPow(token, '/api/v0/chat/completion')
   const res = await fetch(`${config.dsweb.base}/api/v0/chat/completion`, {
     method: 'POST',
     headers: webHeaders(token, { 'x-ds-pow-response': pow, accept: 'text/event-stream' }),
     body: JSON.stringify({
       chat_session_id: sessionId,
-      parent_message_id: null,
+      // 续聊必须挂在上一轮消息下面；传 null 会被官方当成新的根分支（表现为“重新发一条/编辑输入”）
+      parent_message_id: parentMessageId ?? null,
       model_type: 'default',
       prompt,
       ref_file_ids: refFileIds,
@@ -264,9 +323,11 @@ const streamCompletion = async (token, sessionId, prompt, refFileIds, { thinking
   const state = {
     path: '',
     fragments: [],
+    searches: [],
     usage: 0,
     finished: false,
     onDelta: handlers.onDelta,
+    onSearch: handlers.onSearch,
   }
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
@@ -305,7 +366,12 @@ const streamCompletion = async (token, sessionId, prompt, refFileIds, { thinking
   }
   reader.cancel().catch(() => {})
   if (state.error) throw webError(state.error)
-  return { text: state.fragments.filter((f) => f.type === 'text').map((f) => f.content).join(''), thinking: state.fragments.filter((f) => f.type === 'thinking').map((f) => f.content).join(''), usage: state.usage }
+  return {
+    text: state.fragments.filter((f) => f.type === 'text').map((f) => f.content).join(''),
+    thinking: state.fragments.filter((f) => f.type === 'thinking').map((f) => f.content).join(''),
+    searches: state.searches,
+    usage: state.usage,
+  }
 }
 
 /* ------------------------------------------------------------ 响应输出 */
@@ -507,3 +573,8 @@ export const handleDsWebChat = async ({ req, res, store, userId, token, path, bo
     // 之前会立刻删除，导致反代记录在云端完全不存在。
   }
 }
+
+/* 客户端 v3 复用：把内部完成/会话/上传函数暴露出去 */
+export const createDsSession = createSession
+export const streamDsCompletion = streamCompletion
+export const uploadDsFile = uploadFile

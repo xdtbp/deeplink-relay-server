@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 自带 WebUI：单文件、零外部依赖，脚本使用 nonce CSP。
  *
  * 结构：顶栏（品牌 / 搜索 / 状态 / 用户）+ 左侧可折叠导航 + 内容区。
@@ -457,7 +457,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   .storage-legend .lg .lg-v{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:650}
   .storage-legend .lg .lg-p{color:var(--muted-2);font-size:var(--fs-xs);width:46px;text-align:right;flex:none}
 
-  /* ---------- 17. 附件压缩 ---------- */
+  /* ---------- 17. 图片压缩 ---------- */
   .cz-card{padding-bottom:18px}
   .cz-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
   @media (max-width:620px){.cz-stats{grid-template-columns:1fr}}
@@ -621,7 +621,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   .pick-chip.on{background:var(--brand-soft);border-color:var(--brand-line);color:var(--brand-text);font-weight:650}
   .pick-row{display:block;width:100%;height:auto;min-height:46px;text-align:left;padding:10px 12px;margin-top:6px;
     border-radius:var(--r-sm);border:1px solid var(--border);background:var(--card-2);
-    font-size:var(--fs-base);cursor:pointer;line-height:1.5;justify-content:flex-start;font-weight:500}
+    font-size:var(--fs-base);cursor:pointer;line-height:1.5;justify-content:flex-start;font-weight:500;color:var(--text)}
   .pick-row:hover{border-color:var(--brand);background:var(--brand-soft)}
   .pick-row b{display:block;font-size:var(--fs-base);font-weight:650;color:var(--text)}
   .pick-row .pick-meta{display:block;font-size:var(--fs-xs);color:var(--muted);margin-top:2px}
@@ -767,7 +767,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 
 
   /* ---------- 25. 会话管理（三栏） ---------- */
-  .chats{flex:1;display:flex;min-height:0;width:100%;background:var(--card)}
+  .chats{flex:1;display:flex;flex-direction:column;min-height:0;width:100%;background:var(--card)}
+  .chats-body{display:flex;flex:1;min-height:0;width:100%}
   .chat-list{width:var(--chat-pane-width,320px);flex:none;border-right:1px solid var(--border);
     display:flex;flex-direction:column;min-height:0;position:relative;background:var(--card)}
   .chat-list-head{padding:10px 12px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px}
@@ -1011,6 +1012,62 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   .login .row{margin-top:20px}
   .login .lg-foot{margin-top:16px;text-align:center;font-size:var(--fs-xs);color:var(--muted-2)}
 
+  /* ---------- 28.5 会话管理 · 附件页 ---------- */
+  .att-panel{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0;background:var(--bg);
+    padding:16px 18px 24px;overflow:auto}
+  .att-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+  .att-search{flex:1;min-width:220px;display:flex;align-items:center}
+  .att-search input{width:100%;height:36px;padding:0 12px;border-radius:var(--r-sm);
+    border:1px solid var(--border);background:var(--card);color:var(--text);font-size:var(--fs-base)}
+  .att-head select{height:36px;padding:0 10px;border-radius:var(--r-sm);border:1px solid var(--border);
+    background:var(--card);color:var(--text);font-size:var(--fs-base)}
+  .att-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(184px,1fr));gap:12px}
+  .att-card{display:flex;flex-direction:column;min-width:0;border:1px solid var(--border);border-radius:var(--r-md);
+    background:var(--card);overflow:hidden;transition:box-shadow .15s,transform .15s}
+  .att-card:hover{box-shadow:var(--shadow-sm);transform:translateY(-1px)}
+  .att-thumb{position:relative;height:128px;background:var(--card-2);display:flex;align-items:center;justify-content:center;
+    color:var(--muted-2);cursor:zoom-in;overflow:hidden}
+  .att-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+  .att-thumb .att-file-ico{width:42px;height:42px;opacity:.6}
+  .att-body{padding:9px 10px 10px;display:flex;flex-direction:column;gap:4px;min-width:0}
+  .att-name{font-size:var(--fs-sm);color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .att-meta{font-size:var(--fs-xs);color:var(--muted-2);display:flex;gap:8px;flex-wrap:wrap}
+  .att-src{font-size:var(--fs-xs);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+  .att-src:hover{color:var(--brand-text);text-decoration:underline}
+  .att-actions{display:flex;align-items:center;gap:6px;margin-top:2px}
+  .att-actions .mini{height:24px;padding:0 8px;font-size:var(--fs-xs);line-height:1}
+  /* 「下载」是 <a>，「会话」是 <button>：统一成同一种按钮外观，保证同一水平线 */
+  .att-actions a.mini{display:inline-flex;align-items:center;justify-content:center;height:24px;padding:0 8px;
+    font-size:var(--fs-xs);border:1px solid var(--border);border-radius:var(--r-sm);
+    background:var(--card);color:var(--text);text-decoration:none;line-height:1;box-sizing:border-box}
+  .att-actions a.mini:hover{background:var(--card-2);border-color:var(--border-strong)}
+  .att-actions button.mini{box-sizing:border-box}
+  .att-empty{grid-column:1/-1;padding:48px 12px;text-align:center;color:var(--muted-2);font-size:var(--fs-base)}
+
+  /* ---------- 28.6 会话分源 / 详情 / 迁移 ---------- */
+  .chat-src-bar{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--border);overflow-x:auto;scrollbar-width:none}
+  .chat-src-bar::-webkit-scrollbar{display:none}
+  .chat-src-bar .src-pill{height:26px;padding:0 10px;border-radius:13px;border:1px solid var(--border);background:var(--card);color:var(--muted);font-size:11.5px;white-space:nowrap;cursor:pointer}
+  .chat-src-bar .src-pill.on{background:var(--brand);border-color:var(--brand);color:#fff}
+  .chat-item .src-badge{margin-left:6px;padding:0 5px;border-radius:4px;font-size:9.5px;background:var(--card-2);color:var(--muted);flex:none}
+  .kv-list{display:flex;flex-direction:column;gap:6px;margin:6px 0 12px}
+  .kv-row{display:flex;gap:10px;font-size:12px;line-height:1.6}
+  .kv-row b{width:70px;color:var(--muted);font-weight:500;flex:none}
+  .kv-row span{min-width:0;word-break:break-all}
+
+  .sw{position:relative;display:inline-block;width:34px;height:18px;flex:none;cursor:pointer}
+  .sw input{opacity:0;width:0;height:0;position:absolute}
+  .sw i{position:absolute;inset:0;background:var(--border-strong);border-radius:9px;transition:.18s;display:block}
+  .sw i:before{content:'';position:absolute;width:14px;height:14px;left:2px;top:2px;background:#fff;border-radius:50%;transition:.18s;box-shadow:0 1px 2px rgba(0,0,0,.2)}
+  .sw input:checked + i{background:var(--brand)}
+  .sw input:checked + i:before{transform:translateX(16px)}
+  .ds-acc-list{display:flex;flex-direction:column;gap:6px;padding:8px 10px;min-height:44px}
+  .ds-acc-row{display:flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--card)}
+  .ds-acc-row .nm{flex:1;min-width:0;font-size:var(--fs-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ds-acc-row .cur{font-size:9.5px;color:var(--brand-text);background:var(--brand-soft);border:1px solid var(--brand-line);border-radius:4px;padding:0 4px}
+  .ds-acc-row .sw{display:flex;align-items:center;gap:4px;font-size:10.5px;color:var(--muted);flex:none}
+  .ds-acc-empty{padding:14px;text-align:center;color:var(--muted-2);font-size:var(--fs-xs)}
+
   /* ---------- 29. 响应式 ---------- */
   @media (min-width:1180px){
     .stat-row{grid-template-columns:repeat(4,minmax(0,1fr))}
@@ -1219,17 +1276,21 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 
       <section data-view="chats" class="hidden" style="flex:1;display:flex;min-height:0">
         <div class="chats">
-          <div class="chat-list" id="chatListPane">
-            <div class="chat-list-head">
-              <div class="seg" id="chatSeg">
-                <button data-trash="0" class="on">全部</button>
-                <button data-trash="1">回收站</button>
-              </div>
-              <div class="spacer" style="flex:1"></div>
-              <button id="clearTrashBtn" class="danger small hidden" style="margin-right:8px">清空</button>
-              <span class="meta" id="chatCount"></span>
+          <!-- 列表/附件共用的标签栏：附件页也要能切回「全部 / 回收站」 -->
+          <div class="chat-list-head" id="chatsHead">
+            <div class="seg" id="chatSeg">
+              <button data-trash="0" class="on">全部</button>
+              <button data-trash="1">回收站</button>
+              <button data-trash="files">附件</button>
             </div>
+            <div class="spacer" style="flex:1"></div>
+            <button id="clearTrashBtn" class="danger small hidden" style="margin-right:8px">清空</button>
+            <span class="meta" id="chatCount"></span>
+          </div>
+          <div class="chats-body" id="chatsBody">
+          <div class="chat-list" id="chatListPane">
             <div class="chat-search"><input id="chatSearch" placeholder="搜索会话标题…" /></div>
+            <div class="chat-src-bar" id="chatSourceBar"></div>
             <!-- 多选操作栏：仅多选模式出现，占列表顶部一行，不覆盖第一条记录 -->
             <div class="multi-bar hidden" id="multiBar">
               <span class="mb-count" id="mbCount">已选 0</span>
@@ -1244,6 +1305,23 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           <div class="pane-resizer" id="paneResizer" title="拖动调整侧边栏宽度"></div>
           <div class="chat-detail" id="chatDetail">
             <div class="detail-empty"><svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H8l-4 3v-4.5A8 8 0 1 1 21 12z"/><path d="M8.5 11h7M8.5 14.5h4.5"/></svg><div class="t">还没有选中会话</div><div class="d">从左侧列表点一条，这里会显示完整对话、代码块与附件</div></div>
+          </div>
+          <div class="att-panel hidden" id="attPanel">
+            <div class="att-head">
+              <div class="att-search"><input id="attSearch" placeholder="搜索附件名 / 所属会话标题…" /></div>
+              <select id="attKind">
+                <option value="">全部类型</option>
+                <option value="image">只看图片</option>
+                <option value="file">只看文件</option>
+              </select>
+              <span class="meta" id="attMeta">-</span>
+            </div>
+            <div class="att-grid" id="attGrid"></div>
+            <div id="attSentinel" style="height:1px"></div>
+            <div class="row" style="justify-content:center;margin-top:14px;padding-bottom:8px">
+              <button class="ghost" id="attMore">加载更多</button>
+            </div>
+          </div>
           </div>
         </div>
       </section>
@@ -1317,16 +1395,17 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                 <div class="storage-legend" id="storageLegend"></div>
               </div>
               <div class="hint" id="storageHint"></div>
+              <div class="list" id="storageExtra" style="margin-top:8px"></div>
             </div>
 
             <div class="card">
-              <div class="card-head"><h2>聊天记录导入与导出</h2><div class="spacer"></div>
-                <span class="meta">导入会替换现有全部会话</span></div>
+              <div class="card-head"><h2>本地对话导入与导出</h2><div class="spacer"></div>
+                <span class="meta">仅针对本地历史 · 导入会替换现有本地会话</span></div>
               <div class="row" style="margin-top:10px">
-                <button id="importBtn">选择归档导入</button>
+                <button id="importBtn">导入本地对话（zip）</button>
               </div>
               <div class="row" style="margin-top:8px">
-                <button class="ghost" id="exportDeepseek">导出为 DeepSeek 格式（含附件）</button>
+                <button class="ghost" id="exportDeepseek">导出本地对话（DeepSeek 格式，含附件）</button>
               </div>
               <input type="file" id="importFile" accept=".zip,application/zip" class="hidden" />
               <div class="hidden" id="importBar">
@@ -1386,7 +1465,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           <!-- ============ 数据维护 ============ -->
           <div class="tab-panel hidden" data-spanel="maint">
             <div class="card cz-card" id="czCard">
-              <div class="card-head"><h2>附件压缩</h2><div class="spacer"></div><span class="meta" id="czMeta">读取中…</span></div>
+              <div class="card-head"><h2>图片压缩</h2><div class="spacer"></div><span class="meta" id="czMeta">读取中…</span></div>
               <div class="cz-stats" id="czStats">
                 <div class="cz-stat"><i>附件总量</i><b id="czTotal">-</b></div>
                 <div class="cz-stat"><i>可压缩</i><b id="czCand">-</b></div>
@@ -1433,7 +1512,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                 </div>
                 <div class="cz-result" id="czResult">选择方案后直接开始压缩；这里会显示可压缩数量与预计收益</div>
               </div>
-              <div class="hint" id="czHint">压缩前会把原图硬链接备份到 data/backups/attachments-*，可随时恢复且不额外占用空间</div>
+              <div class="hint" id="czHint">压缩前会把原图硬链接备份到 data/backups/attachments-*</div>
             </div>
 
             <div class="card" id="maintCard">
@@ -1497,7 +1576,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                     <label class="line">间隔
                       <input type="number" id="dsAsyncSec" min="1" max="3600" step="1" value="1" /> 秒
                     </label>
-                    <div class="row"><button class="ghost small" id="dsAsyncSave">保存</button></div>
+                    <div class="row"><button class="ghost small" id="dsAsyncSave">保存异步设置</button></div>
                     <div class="hint" id="dsAsyncHint">开启后，第一次拉取每条之间等待设定秒数；默认 1 秒，出现 429 再调大</div>
                   </div>
                 </div>
@@ -1510,14 +1589,17 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                       <option value="new">只导入本地没有的</option>
                     </select>
                   </label>
-                  <label class="line" style="display:flex;align-items:center;gap:8px;margin:0 0 8px">
-                    <input type="checkbox" id="dsWithFiles" checked /> 同时下载附件（关闭可明显加快）
-                  </label>
+                  <div class="hint" style="margin:0 0 8px">拉取会同时下载附件（已归档的不会重复下载）</div>
                   <div class="row" style="flex-wrap:wrap;gap:8px">
                     <button id="dsPullSyncable">拉取可同步</button>
                     <button class="ghost" id="dsPullSelected">拉取选中</button>
                     <button class="ghost" id="dsPullAll">全量拉取</button>
                   </div>
+                  <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px;align-items:center">
+                    <button class="ghost" id="dsFixFiles">补齐缺失附件</button>
+                    <span class="meta" id="dsFilesHint"></span>
+                  </div>
+                  <div class="hint" id="dsFilesTip" style="margin-top:4px">历史拉取时没下载成功的附件，会用同一个 DS 账号重新补下；已归档的不会重复下载</div>
                   <div class="hidden" id="dsProgressWrap" style="margin-top:12px">
                     <div class="import-bar">
                       <div class="import-track"><div class="import-fill" id="dsFill"></div></div>
@@ -1684,8 +1766,9 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
             <div class="lane-layout">
               <div class="lane-columns">
                 <div class="lane-box">
-                  <div class="lane-box-head"><span>DS 账号</span><em>按顺序尝试</em></div>
-                  <div class="lane-track" id="dsTrack"></div>
+                  <div class="lane-box-head"><span>DS 账号</span><em>开启即启用 · 可切换</em></div>
+                  <div class="lane-track hidden" id="dsTrack"></div>
+                  <div class="ds-acc-list" id="dsAccountList"></div>
                 </div>
                 <div class="lane-box">
                   <div class="lane-box-head"><span>语音服务</span><em>按顺序尝试</em></div>
@@ -1693,7 +1776,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                 </div>
               </div>
               <aside class="lane-pool">
-                <div class="lane-group">
+                <div class="lane-group" style="display:none">
                   <div class="lane-group-head">DS 账号</div>
                   <div class="lane-pool-items" id="dsPool"></div>
                 </div>
@@ -2009,12 +2092,19 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     var d = new Date(at)
     return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate())
   }
+  var apiErrorText = function (data, status) {
+    // 服务端错误体是 {error:{code,message}}，直接 new Error(obj) 会变成 [object Object]
+    var err = data && data.error
+    if (err && typeof err === 'object') return err.message || err.code || ('HTTP ' + status)
+    if (typeof err === 'string' && err) return err
+    return 'HTTP ' + status
+  }
   var api = async function (path, options) {
     var init = Object.assign({ credentials: 'same-origin', headers: {} }, options || {})
     if (init.body && !init.headers['Content-Type']) init.headers['Content-Type'] = 'application/json'
     var res = await fetch(path, init)
     var data = await res.json().catch(function () { return {} })
-    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status))
+    if (!res.ok) throw new Error(apiErrorText(data, res.status))
     return data
   }
   var setText = function (id, value) { var el = $(id); if (el) el.textContent = value }
@@ -2362,17 +2452,18 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     }
     setText('updateLatest', 'v' + (data.latest || '-'))
     setText('updateDate', fmtWhen(data.publishedAt))
+    var autoNote = '自动更新：' + (data.auto ? '已开启' + (data.window ? '（窗口 ' + data.window + '）' : '') : '关闭')
     if (data.hasUpdate) {
       meta.textContent = '有新版本'
       meta.style.color = 'var(--warn)'
       if ($('updateApply')) $('updateApply').classList.toggle('hidden', !data.downloadUrl)
-      var text = '当前 v' + data.current + ' → 最新 v' + data.latest
+      var text = '当前 v' + data.current + ' → 最新 v' + data.latest + String.fromCharCode(10) + autoNote
       if (data.notes) text += String.fromCharCode(10) + String.fromCharCode(10) + data.notes
       setText('updateHint', text)
     } else {
       meta.textContent = '已是最新'
       meta.style.color = 'var(--ok)'
-      setText('updateHint', '当前 v' + data.current + ' 已是最新，上次检查 ' + fmtWhen(data.checkedAt))
+      setText('updateHint', '当前 v' + data.current + ' 已是最新，上次检查 ' + fmtWhen(data.checkedAt) + String.fromCharCode(10) + autoNote)
       if ($('updateApply')) $('updateApply').classList.add('hidden')
     }
     if (link) {
@@ -2619,6 +2710,67 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     }
   }
 
+  var mkSwitch = function (checked, title, onchange) {
+    var label = document.createElement('label')
+    label.className = 'sw'
+    label.title = title || ''
+    var cb = document.createElement('input')
+    cb.type = 'checkbox'
+    cb.checked = Boolean(checked)
+    cb.onchange = onchange
+    var track = document.createElement('i')
+    label.appendChild(cb); label.appendChild(track)
+    return { label: label, cb: cb }
+  }
+
+  var renderDsAccountList = function () {
+    var box = $('dsAccountList')
+    if (!box) return
+    box.innerHTML = ''
+    if (!upDsAccounts.length) {
+      box.innerHTML = '<div class="ds-acc-empty">还没有登录 DS 账号</div>'
+      return
+    }
+    upDsAccounts.forEach(function (a) {
+      var row = document.createElement('div')
+      row.className = 'ds-acc-row'
+      var img = document.createElement('img')
+      img.src = '/api/v1/client/avatar?source=' + encodeURIComponent('ds:' + a.id) + '&v=' + Date.now()
+      img.style.cssText = 'width:22px;height:22px;border-radius:50%;object-fit:cover;flex:none;background:var(--card-2)'
+      img.onerror = function () { img.style.display = 'none' }
+      row.appendChild(img)
+      var nm = document.createElement('div')
+      nm.className = 'nm'
+      nm.textContent = a.label || a.account || a.id
+      nm.title = a.label || a.account || a.id
+      row.appendChild(nm)
+      var sw = mkSwitch(a.enabled !== false, '开启后客户端可切换到该账号；关闭则隐藏（不影响拉取/同步）', async function () {
+        try {
+          await api('/api/v1/dsweb/accounts/' + encodeURIComponent(a.id), { method: 'PUT', body: JSON.stringify({ enabled: sw.cb.checked }) })
+          toast(sw.cb.checked ? '已启用该账号' : '已禁用该账号')
+          await loadUpDsStatus()
+          void loadChatSources()
+        } catch (e) { sw.cb.checked = !sw.cb.checked; toast(e.message) }
+      })
+      row.appendChild(sw.label)
+      if (!a.isDefault) {
+        var setBtn = document.createElement('button')
+        setBtn.className = 'ghost small'
+        setBtn.textContent = '切换'
+        setBtn.title = '设为当前使用的 DS 账号'
+        setBtn.onclick = async function () {
+          try {
+            await api('/api/v1/dsweb/accounts/' + encodeURIComponent(a.id), { method: 'PUT', body: JSON.stringify({ isDefault: true }) })
+            toast('已切换为 ' + (a.label || a.account || a.id))
+            await loadUpDsStatus()
+          } catch (e) { toast(e.message) }
+        }
+        row.appendChild(setBtn)
+      }
+      box.appendChild(row)
+    })
+  }
+
   var renderUpDsAccounts = function () {
     var box = $('upDsList')
     if (!box) return
@@ -2628,6 +2780,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       box.innerHTML = '<div class="empty">还没有账号</div>'
       return
     }
+    renderDsAccountList()
     upDsAccounts.forEach(function (a) {
       var row = document.createElement('div')
       row.style.cssText = 'display:flex;align-items:center;gap:9px;padding:8px 2px;border-bottom:1px solid var(--border)'
@@ -2652,6 +2805,14 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         name.appendChild(lim)
       }
       row.appendChild(name)
+      var sw = mkSwitch(a.enabled !== false, '关闭后不出现在客户端账号切换里，定时拉取也会跳过', async function () {
+        try {
+          await api('/api/v1/dsweb/accounts/' + encodeURIComponent(a.id), { method: 'PUT', body: JSON.stringify({ enabled: sw.cb.checked }) })
+          toast(sw.cb.checked ? '已启用该账号' : '已禁用该账号')
+          void loadChatSources()
+        } catch (e) { sw.cb.checked = !sw.cb.checked; toast(e.message) }
+      })
+      row.appendChild(sw.label)
       var renameBtn = document.createElement('button')
       renameBtn.className = 'ghost small'
       renameBtn.textContent = '重命名'
@@ -3000,9 +3161,6 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       if (isDsBlock(block)) {
         var pos = dsLaneIds().indexOf(blockKeyOf(block))
         rows.push(['路线位置', pos >= 0 ? '第 ' + (pos + 1) + ' 位' : '不在路线中'])
-      } else if (!entry && dsLaneIds().indexOf(blockKeyOf(block)) >= 0) {
-        var vpos = dsLaneIds().indexOf(blockKeyOf(block))
-        rows.push(['DS 路线', '第 ' + (vpos + 1) + ' 位（语音服务）'])
       } else if (entry) rows.push(['优先级', '第 ' + (index + 1) + ' 位（该列）'])
     }
     rows.forEach(function (pair) {
@@ -3048,16 +3206,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 
     var acts = document.createElement('div')
     acts.className = 'bx-actions'
-    if (block && isDsBlock(block)) {
-      // DS 账号不在这里删除账号本身（去「登录 DS 账号」页面），这里只负责路线
-      var out = document.createElement('button')
-      out.className = 'danger small'
-      out.textContent = '移出路线'
-      out.onclick = function () {
-        ui.mask.remove(); dsLaneRemove(blockKeyOf(block)); toast('已移出 DS 路线')
-      }
-      acts.appendChild(out)
-    } else if (block) {
+    if (block && !isDsBlock(block)) {
       var toggle = document.createElement('button')
       toggle.className = 'ghost small'
       toggle.textContent = block.enabled ? '停用' : '启用'
@@ -3076,32 +3225,22 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         } catch (e) { toast(e.message) }
       }
       acts.appendChild(toggle)
-      // DSH 账号与官方 API 都能查余额；第三方网关没有 /user/balance
-      if (block.source === 'dsh' || !isThirdPartyBlock(block)) {
-        var bal = document.createElement('button')
-        bal.className = 'ghost small'
-        bal.textContent = '刷新余额'
-        bal.onclick = async function () {
-          try {
-            if (block.source === 'dsh') {
-              await api('/api/v1/dsh/accounts/' + encodeURIComponent(block.id) + '/refresh', { method: 'POST', body: '{}' })
-            } else {
-              await api('/api/v1/upstreams/' + encodeURIComponent(block.id) + '/balance', { method: 'POST', body: '{}' })
-            }
-            ui.mask.remove(); await loadUpAll(); toast('已刷新')
-          } catch (e) { toast(e.message) }
-        }
-        acts.appendChild(bal)
+      // DSH 账号、官方 API 与第三方网关都可以尝试查余额；
+      // 第三方网关是否支持取决于它有没有实现 <base>/user/balance，不支持会明确报错。
+      var bal = document.createElement('button')
+      bal.className = 'ghost small'
+      bal.textContent = '刷新余额'
+      bal.onclick = async function () {
+        try {
+          if (block.source === 'dsh') {
+            await api('/api/v1/dsh/accounts/' + encodeURIComponent(block.id) + '/refresh', { method: 'POST', body: '{}' })
+          } else {
+            await api('/api/v1/upstreams/' + encodeURIComponent(block.id) + '/balance', { method: 'POST', body: '{}' })
+          }
+          ui.mask.remove(); await loadUpAll(); toast('已刷新')
+        } catch (e) { toast(e.message) }
       }
-      if (dsLaneIds().indexOf(blockKeyOf(block)) >= 0) {
-        var laneOut = document.createElement('button')
-        laneOut.className = 'ghost small'
-        laneOut.textContent = '移出 DS 路线'
-        laneOut.onclick = function () {
-          ui.mask.remove(); dsLaneRemove(blockKeyOf(block)); toast('已移出 DS 路线')
-        }
-        acts.appendChild(laneOut)
-      }
+      acts.appendChild(bal)
       var del = document.createElement('button')
       del.className = 'danger small'
       del.textContent = '删除'
@@ -4051,7 +4190,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   ]
 
   /** 维护项 → 卡片：名称、说明、结果、按钮，一屏能看全 */
-  /* ---------------- 附件压缩 ---------------- */
+  /* ---------------- 图片压缩 ---------------- */
   var czMode = 'balanced'
   var czSpeed = 'normal'
   var czSpeeds = []
@@ -4129,17 +4268,16 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     if (!box) return
     box.innerHTML = ''
     var list = czSpeeds.length ? czSpeeds : [
-      { key: 'fast', label: '快速', concurrency: 4 },
-      { key: 'normal', label: '标准', concurrency: 2 },
-      { key: 'eco', label: '省资源', concurrency: 1 },
+      { key: 'fast', label: '快速', concurrency: 8, cores: 'all' },
+      { key: 'normal', label: '标准', concurrency: 2, cores: 'quarter' },
+      { key: 'eco', label: '省资源', concurrency: 1, cores: 'one' },
     ]
     list.forEach(function (item) {
       var btn = document.createElement('button')
       btn.type = 'button'
       btn.textContent = item.label
-      btn.title = item.key === 'fast' ? '并发 ' + item.concurrency + '，压缩级别最低，体积略大'
-        : item.key === 'normal' ? '并发 ' + item.concurrency + '，速度与体积平衡'
-        : '并发 1，压缩级别最高，最慢但体积最小'
+      var cores = item.cores === 'all' ? '全部核心' : item.cores === 'quarter' ? '1/4 核心' : '单核'
+      btn.title = '并发 ' + item.concurrency + '（' + cores + '）；只影响耗时，压缩后的体积与档位无关'
       if (item.key === czSpeed) btn.className = 'on'
       btn.onclick = function () {
         czSpeed = item.key
@@ -4162,16 +4300,22 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       setText('czSaved', data.stats.candidates
         ? ('≈ ' + bytes(data.estimate.savedBytes) + '（' + Math.round(data.estimate.ratio * 100) + '%）')
         : '—')
-      var usable = Boolean(data.ffmpeg && data.ffmpeg.available)
-      setText('czMeta', usable ? ('ffmpeg 已就绪 · ' + (data.ffmpeg.version || '').slice(0, 46)) : '未找到 ffmpeg')
+      var codec = data.codec || {}
+      var usable = Boolean(codec.available) || Boolean(data.ffmpeg && data.ffmpeg.available)
+      var engineLabel = codec.engine === 'sharp'
+        ? ('内置 sharp ' + (codec.version || '') + ' 已就绪（无需 ffmpeg）')
+        : (data.ffmpeg && data.ffmpeg.available ? ('ffmpeg 已就绪 · ' + (data.ffmpeg.version || '').slice(0, 46)) : '未找到可用的图片编码器')
+      setText('czMeta', engineLabel)
       if ($('czStart')) $('czStart').disabled = !usable || !data.stats.candidates
       if ($('czHint')) {
         $('czHint').textContent = usable
-          ? '压缩前会把原图硬链接备份到 data/backups/attachments-*，可随时恢复且不额外占用空间（只处理图片）'
-          : '没有找到 ffmpeg：装一个并确保在 PATH，或设置 RELAY_FFMPEG 指向 ffmpeg 可执行文件'
+          ? '压缩前会把原图硬链接备份到 data/backups/attachments-*'
+          : '没有可用的图片编码器：源码版请先双击「安装依赖.bat」安装内置 sharp；也可安装 ffmpeg 并设置 RELAY_FFMPEG'
       }
       setText('czPlanMeta', data.options.maxDim + ' px · 质量 ' + data.options.quality + ' · ' + data.options.format.toUpperCase() + ' · 候选 ' + data.stats.candidates + ' 张')
-      czNote('方案「' + data.options.label + '」· 速度 ' + (czSpeeds.find(function (x) { return x.key === data.options.speed }) || {}).label +
+      var speedHit = czSpeeds.find(function (x) { return x.key === data.options.speed }) || {}
+      czNote('方案「' + data.options.label + '」· ' + (speedHit.label || '标准') +
+        (speedHit.concurrency ? '（并发 ' + speedHit.concurrency + '）' : '') +
         ' · 最长边 ' + data.options.maxDim + ' · 质量 ' + data.options.quality + ' · ' + data.options.format.toUpperCase() +
         ' · 候选 ' + data.stats.candidates + ' 张（' + bytes(data.stats.candidateBytes) + '），预计释放 ' + bytes(data.estimate.savedBytes))
     } catch (e) {
@@ -4217,7 +4361,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   var startCz = async function () {
     if (!czPresets.length) { toast('方案还在读取，请稍候'); return }
     var opts = czOptions()
-    if (!confirm('按当前方案压缩附件？压缩前会先备份原图，压缩不可逆但可从备份目录恢复')) return
+    if (!confirm('按当前方案压缩图片？压缩前会先备份原图，压缩不可逆但可从备份目录恢复')) return
     try {
       var r = await api('/api/v1/files/compress', { method: 'POST', body: JSON.stringify({ options: opts }) })
       czJob = r.job.id
@@ -4352,6 +4496,51 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       ]
       if (s.tmp && s.tmp.bytes) bits.push('临时残留 ' + s.tmp.files + ' 个')
       setText('storageHint', bits.join(' · '))
+      // 新版全 App 分析（含缓存/未知大文件），单独列在下面
+      try {
+        var v3Raw = await api('/api/v1/client/storage')
+        var v3 = (v3Raw && v3Raw.data) || v3Raw || {}
+        var extra = $('storageExtra')
+        if (extra) {
+          extra.innerHTML = ''
+          ;(v3.breakdown || []).forEach(function (part) {
+            var row = document.createElement('div')
+            row.className = 'item'
+            var grow = document.createElement('div')
+            grow.className = 'grow'
+            var name = document.createElement('div')
+            name.className = 'name'
+            name.textContent = part.label + (part.files ? '（' + part.files + ' 个）' : '')
+            grow.appendChild(name)
+            var val = document.createElement('span')
+            val.className = 'meta'
+            val.textContent = bytes(part.bytes || 0)
+            row.appendChild(grow); row.appendChild(val)
+            extra.appendChild(row)
+          })
+          ;(v3.unknown || []).forEach(function (part) {
+            var row = document.createElement('div')
+            row.className = 'item'
+            var grow = document.createElement('div')
+            grow.className = 'grow'
+            var name = document.createElement('div')
+            name.className = 'name'
+            name.textContent = '未归类：' + part.path
+            grow.appendChild(name)
+            var val = document.createElement('span')
+            val.className = 'meta'
+            val.textContent = bytes(part.bytes || 0)
+            row.appendChild(grow); row.appendChild(val)
+            extra.appendChild(row)
+          })
+          if (v3.reclaimable && v3.reclaimable.bytes) {
+            var tip = document.createElement('div')
+            tip.className = 'hint'
+            tip.textContent = '可回收：' + bytes(v3.reclaimable.bytes) + '（临时文件/日志）'
+            extra.appendChild(tip)
+          }
+        }
+      } catch (e) { /* 旧库没有 v3 接口时忽略 */ }
     } catch (e) {
       setText('storageHint', '加载失败：' + e.message)
     }
@@ -4522,13 +4711,406 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 
   /* ------------------------------------------------------ 会话管理 */
 
+  var chatLoadToken = 0
   var loadChats = async function () {
+    var myToken = ++chatLoadToken
+    // 切换来源时先把列表清空，避免「标签切了、列表还是上一个来源」的错觉
+    chatCache = []
+    setText('chatCount', '…')
+    renderChatList()
+    // 非本地源：走客户端接口 v3 拉对应账号的历史（切换后服务端会顺手刷新官方列表）
+    if (chatSource !== 'local' && chatMode !== 'files') {
+      if (chatMode === '1') {
+        // DS 账号没有回收站：删除即从账号里删掉，不可恢复
+        chatCache = []
+        setText('chatCount', 0)
+        renderChatList()
+        return
+      }
+      try {
+        var kw = $('chatSearch') ? String($('chatSearch').value || '').trim() : ''
+        // 一页 200 条，按 nextCursor 续拉（最多 10 页），避免早期会话因为超出首屏而「找不到」
+        var rows = []
+        var total = 0
+        for (var pageNo = 0; pageNo < 10; pageNo += 1) {
+          var pageRaw = await api('/api/v1/client/sessions?source=' + encodeURIComponent(chatSource) +
+            '&refresh=' + (pageNo === 0 ? 'auto' : 'never') +
+            '&limit=200&offset=' + rows.length +
+            '&q=' + encodeURIComponent(kw))
+          var page = (pageRaw && pageRaw.data) || pageRaw || {}
+          total = Number(page.total) || 0
+          var batch = page.sessions || []
+          rows = rows.concat(batch)
+          if (!batch.length || rows.length >= total) break
+        }
+        if (myToken !== chatLoadToken) return
+        chatCache = rows.map(function (s) {
+          return {
+            id: s.id, title: s.title, updatedAt: s.updatedAt, rev: s.rev || 0, size: s.size,
+            pinned: s.pinned, sourceLabel: s.sourceLabel, sourceKind: s.sourceKind, source: s.source,
+          }
+        })
+        setText('chatCount', total || chatCache.length)
+        renderChatList()
+      } catch (e) { toast(e.message) }
+      return
+    }
+    if (chatMode === 'files') {
+      // 附件页不请求 /web/chats；切回来时刷新附件列表
+      if ($('attPanel') && !$('attPanel').classList.contains('hidden')) void loadAttachments(true)
+      return
+    }
     try {
-      var data = await api('/web/chats?trash=' + chatMode + '&limit=5000')
-      chatCache = data.chats || []
+      // 只列「本地 / API」这一类，DS 账号的记录在各自标签下，互不混入
+      var data = await api('/web/chats?trash=' + chatMode + '&source=local&limit=5000')
+      if (myToken !== chatLoadToken) return
+      chatCache = (data.chats || []).map(function (c) {
+        return {
+          id: c.id, title: c.title, updatedAt: c.updatedAt, rev: c.rev, size: c.size, pinned: c.pinned,
+          deleted: c.deleted, deletedAt: c.deletedAt, source: c.source || 'local',
+          sourceLabel: c.source === 'relay' ? 'API' : '',
+        }
+      })
       setText('chatCount', data.total || 0)
       renderChatList()
     } catch (e) { toast(e.message) }
+  }
+
+  /* ------------------------------------------------ 会话分源（本地/中继API/DS账号） */
+  var chatSource = 'local'
+  var chatSources = []
+
+  var sourceText = function (s) {
+    if (!s) return '本地 / API'
+    if (s.kind === 'ds') return s.label || 'DS 账号'
+    if (s.kind === 'relay') return s.label || 'API'
+    return '本地 / API'
+  }
+
+  /** 来源分组：本地与 API 是一类，DS 账号各自一类（互不混合） */
+  var sourceGroups = function () {
+    var groups = []
+    var local = chatSources.find(function (s) { return s.id === 'local' })
+    // 服务端的 local.sessionCount 已经把 relay 合并进去了，别再相加（会重复计数）
+    var localCount = local ? Number(local.sessionCount) || 0 : 0
+    if (!local) {
+      chatSources.forEach(function (s) {
+        if (s.id === 'relay') localCount += Number(s.sessionCount) || 0
+      })
+    }
+    groups.push({
+      id: 'local',
+      kind: 'local',
+      label: '本地 / API',
+      title: '本地记录与经 API 发出的对话',
+      count: localCount,
+      hasLocal: Boolean(local),
+    })
+    chatSources.forEach(function (s) {
+      if (s.kind !== 'ds') return
+      groups.push({ id: s.id, kind: 'ds', label: s.label || 'DS 账号', title: s.label || s.id, count: Number(s.sessionCount) || 0 })
+    })
+    return groups
+  }
+
+  var renderChatSourceBar = function () {
+    var bar = $('chatSourceBar')
+    if (!bar) return
+    bar.innerHTML = ''
+    var groups = sourceGroups()
+    groups.forEach(function (s) {
+      var b = document.createElement('button')
+      b.className = 'src-pill' + (s.id === chatSource ? ' on' : '')
+      b.textContent = s.label + (s.count ? ' ' + s.count : '')
+      b.title = s.kind === 'ds' ? ('DS 账号 · ' + s.title) : s.title
+      b.onclick = function () {
+        if (s.id === chatSource) return
+        chatSource = s.id
+        activeChat = null
+        renderChatSourceBar()
+        if ($('clearTrashBtn')) $('clearTrashBtn').classList.toggle('hidden', chatMode !== '1' || chatSource !== 'local')
+        $('chatDetail').innerHTML = emptyDetail('还没有选中会话', '从左侧列表点一条，这里会显示完整对话、代码块与附件')
+        void loadChats()
+      }
+      bar.appendChild(b)
+    })
+  }
+
+  var loadChatSources = async function () {
+    try {
+      var payload = await api('/api/v1/client/sources')
+      var data = (payload && payload.data) || payload || {}
+      chatSources = data.sources || []
+      if (!chatSources.some(function (s) { return s.id === chatSource })) chatSource = 'local'
+      renderChatSourceBar()
+    } catch (e) {
+      // 老库/接口异常时退化为只有本地
+      chatSources = []
+    }
+  }
+
+  var kvList = function (rows) {
+    var box = document.createElement('div')
+    box.className = 'kv-list'
+    rows.forEach(function (item) {
+      var row = document.createElement('div')
+      row.className = 'kv-row'
+      var key = document.createElement('b')
+      key.textContent = item[0]
+      var val = document.createElement('span')
+      val.textContent = item[1]
+      row.appendChild(key); row.appendChild(val)
+      box.appendChild(row)
+    })
+    return box
+  }
+
+  var openChatDetail = async function (chat) {
+    var ui = modalShell('会话详情', chat.title || '')
+    var loading = document.createElement('div')
+    loading.className = 'hint'
+    loading.textContent = '读取中…'
+    ui.card.appendChild(loading)
+    try {
+      var metaRes = await api('/api/v1/client/sessions/' + encodeURIComponent(chatSource) + '/' + encodeURIComponent(chat.id) + '/meta')
+      var meta = (metaRes && metaRes.data) || metaRes || {}
+      ui.card.removeChild(loading)
+      ui.card.appendChild(kvList([
+        ['名称', meta.title || chat.title || ''],
+        ['来源', meta.sourceLabel || sourceText(chatSources.find(function (s) { return s.id === chatSource }))],
+        ['大小', bytes(meta.size || chat.size || 0)],
+        ['消息数', String(meta.messageCount || 0)],
+        ['附件', (meta.attachmentCount || 0) + ' 个 / ' + bytes(meta.attachmentBytes || 0)],
+        ['创建时间', meta.createdAt ? dsTime(meta.createdAt) : '—'],
+        ['更新时间', meta.updatedAt ? dsTime(meta.updatedAt) : '—'],
+        ['导入', meta.imported ? '是' : '否'],
+        ['关联', meta.link ? (meta.link.source + ' · ' + meta.link.remoteId) : '—'],
+      ]))
+    } catch (e) {
+      loading.textContent = '读取失败：' + e.message
+    }
+    var acts = document.createElement('div')
+    acts.className = 'bx-actions'
+    var close = document.createElement('button')
+    close.className = 'ghost small'
+    close.textContent = '关闭'
+    close.onclick = function () { ui.mask.remove() }
+    acts.appendChild(close)
+    ui.card.appendChild(acts)
+  }
+
+  var startMigrate = async function (chat, from, to) {
+    var ui = modalShell('迁移 / 复制', '目标：' + sourceText(chatSources.find(function (s) { return s.id === to })))
+    var line = document.createElement('div')
+    line.className = 'hint'
+    line.textContent = '正在创建任务…'
+    ui.card.appendChild(line)
+    try {
+      var resRaw = await api('/api/v1/client/jobs', {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'transfer',
+          from: { source: from, sessionIds: [chat.id] },
+          to: { source: to },
+          mode: 'copy',
+          policy: { onConflict: 'ask' },
+        }),
+      })
+      var res = (resRaw && resRaw.data) || resRaw || {}
+      var job = res.job
+      for (var i = 0; i < 900; i += 1) {
+        await new Promise(function (resolve) { setTimeout(resolve, 700) })
+        var gotRaw = await api('/api/v1/client/jobs/' + job.id)
+        var got = (gotRaw && gotRaw.data) || gotRaw || {}
+        job = got.job
+        var pct = (job.progress && job.progress.percent) || 0
+        line.textContent = '状态：' + (job.status === 'awaiting_input' ? '等待确认' : job.status) + ' · ' + pct + '%'
+        if (job.status === 'awaiting_input') {
+          var prompt = (job.prompts || [])[0]
+          var pick = prompt ? prompt.defaultOption : 'new'
+          if (prompt) {
+            for (var k = 0; k < prompt.options.length; k += 1) {
+              if (confirm(prompt.title + '\\n' + prompt.message + '\\n\\n确定 = ' + prompt.options[k].label)) { pick = prompt.options[k].id; break }
+            }
+            await api('/api/v1/client/jobs/' + job.id + '/inputs', { method: 'POST', body: JSON.stringify({ inputs: [{ promptId: prompt.id, optionId: pick }] }) })
+            continue
+          }
+        }
+        if (job.status !== 'running' && job.status !== 'queued') break
+      }
+      if (job.status === 'done') {
+        line.textContent = '迁移完成：新增 ' + ((job.result && job.result.created) || 0) + ' 条'
+        toast('迁移完成')
+        await loadChats()
+      } else {
+        line.textContent = '结束：' + job.status + ((job.result && job.result.errors && job.result.errors[0]) ? (' · ' + job.result.errors[0]) : '')
+      }
+    } catch (e) {
+      line.textContent = '迁移失败：' + e.message
+    }
+    var acts = document.createElement('div')
+    acts.className = 'bx-actions'
+    var close = document.createElement('button')
+    close.className = 'ghost small'
+    close.textContent = '关闭'
+    close.onclick = function () { ui.mask.remove() }
+    acts.appendChild(close)
+    ui.card.appendChild(acts)
+  }
+
+  var openChatMigrate = function (chat) {
+    var ui = modalShell('迁移 / 复制', '把「' + (chat.title || chat.id) + '」迁移到另一个账号')
+    var targets = chatSources.filter(function (s) { return s.id !== chatSource })
+    if (!targets.length) {
+      var empty = document.createElement('div')
+      empty.className = 'hint'
+      empty.textContent = '没有其他可切换的账号'
+      ui.card.appendChild(empty)
+      return
+    }
+    targets.forEach(function (target) {
+      var row = document.createElement('button')
+      row.className = 'pick-row'
+      row.textContent = '复制到 ' + sourceText(target)
+      row.onclick = function () { ui.mask.remove(); void startMigrate(chat, chatSource, target.id) }
+      ui.card.appendChild(row)
+    })
+  }
+
+  /* ------------------------------------------------ 会话管理 · 附件页 */
+  var attState = { q: '', kind: '', limit: 60, offset: 0, total: 0, items: [], loading: false, loaded: false }
+  var attMode = function () { return chatMode === 'files' }
+
+  var makeAttCard = function (f) {
+    var card = document.createElement('div')
+    card.className = 'att-card'
+    var thumb = document.createElement('div')
+    thumb.className = 'att-thumb'
+    if (f.isImage && f.url) {
+      var img = document.createElement('img')
+      img.loading = 'lazy'
+      img.decoding = 'async'
+      img.alt = f.name || '图片'
+      // 附件页优先用缩略图，避免一次加载几十张原图把滚动拖慢
+      img.src = f.thumbUrl || f.url
+      img.onclick = function () { window.open(f.url, '_blank', 'noopener') }
+      thumb.appendChild(img)
+    } else {
+      thumb.innerHTML = '<svg class="att-file-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>'
+    }
+    var body = document.createElement('div')
+    body.className = 'att-body'
+    var name = document.createElement('div')
+    name.className = 'att-name'
+    name.textContent = f.name || '(未命名)'
+    name.title = f.name || ''
+    var meta = document.createElement('div')
+    meta.className = 'att-meta'
+    var sizeEl = document.createElement('span')
+    sizeEl.textContent = bytes(f.size)
+    meta.appendChild(sizeEl)
+    var typeEl = document.createElement('span')
+    typeEl.textContent = f.isImage ? '图片' : (String(f.mime || '').split(';')[0] || '文件')
+    meta.appendChild(typeEl)
+    meta.appendChild(document.createTextNode(new Date(Number(f.createdAt) || Date.now()).toLocaleDateString()))
+    var src = document.createElement('div')
+    src.className = 'att-src'
+    var session = (f.sessions || [])[0]
+    src.textContent = session ? (session.title || session.id) : '未关联会话'
+    src.title = session ? '回到会话：' + (session.title || session.id) : ''
+    if (session) src.onclick = function () { void openSessionFromAtt(session.id, session.source) }
+    var actions = document.createElement('div')
+    actions.className = 'att-actions'
+    var dl = document.createElement('a')
+    dl.className = 'ghost mini'
+    dl.href = f.url
+    dl.download = f.name || 'attachment'
+    dl.textContent = '下载'
+    actions.appendChild(dl)
+    if (session) {
+      var go = document.createElement('button')
+      go.className = 'ghost mini'
+      go.textContent = '会话'
+      go.onclick = function () { void openSessionFromAtt(session.id, session.source) }
+      actions.appendChild(go)
+    }
+    body.appendChild(name); body.appendChild(meta); body.appendChild(src); body.appendChild(actions)
+    card.appendChild(thumb); card.appendChild(body)
+    return card
+  }
+
+  var appendAttachments = function (files, reset) {
+    var grid = $('attGrid')
+    if (!grid) return
+    if (reset) grid.innerHTML = ''
+    if (reset && !files.length) {
+      grid.innerHTML = '<div class="att-empty">' + (attState.q ? '没有匹配的附件' : '还没有附件') + '</div>'
+      return
+    }
+    files.forEach(function (f) { grid.appendChild(makeAttCard(f)) })
+  }
+
+  var loadAttachments = async function (reset) {
+    if (!attMode() || attState.loading) return
+    attState.loading = true
+    if (reset) { attState.offset = 0; attState.items = [] }
+    try {
+      var url = '/api/v1/files/attachments?limit=' + attState.limit + '&offset=' + attState.offset +
+        '&q=' + encodeURIComponent(attState.q) + '&kind=' + encodeURIComponent(attState.kind)
+      var data = await api(url)
+      var files = data.files || []
+      attState.total = Number(data.total) || 0
+      attState.items = attState.items.concat(files)
+      attState.offset = attState.items.length
+      // 只追加新卡片：整块重绘会让已加载图片重新下载，越大越卡
+      appendAttachments(files, reset)
+      setText('attMeta', '已显示 ' + attState.items.length + ' / 共 ' + attState.total + ' 个' + (attState.q ? '（搜索：' + attState.q + '）' : ''))
+      if ($('attMore')) $('attMore').classList.toggle('hidden', attState.items.length >= attState.total)
+      // 首屏不满一页时继续补，保证滚动条能出现
+      if (attState.items.length < attState.total && attState.items.length < 24) {
+        attState.loading = false
+        void loadAttachments(false)
+        return
+      }
+    } catch (e) {
+      toast(e.message)
+    } finally {
+      attState.loading = false
+      attState.loaded = true
+    }
+  }
+
+  var setAttMode = function (on) {
+    var list = $('chatListPane')
+    var res = $('paneResizer')
+    var detail = $('chatDetail')
+    var panel = $('attPanel')
+    if (!panel) return
+    if (list) list.classList.toggle('hidden', on)
+    if (res) res.classList.toggle('hidden', on)
+    if (detail) detail.classList.toggle('hidden', on)
+    panel.classList.toggle('hidden', !on)
+    // 顶栏标签保留（附件页也能切回全部/回收站），右侧计数改由附件统计显示
+    if ($('chatCount')) $('chatCount').textContent = on ? '' : $('chatCount').textContent
+    if (on && !attState.loaded) void loadAttachments(true)
+  }
+
+  var openSessionFromAtt = async function (id, source) {
+    // 附件可能属于 DS 账号：先切到对应来源，再回列表找它（本地列表已不含 DS 记录）
+    if (source && source !== 'local' && source !== 'relay' && source !== chatSource) {
+      if (chatSources.some(function (s) { return s.id === source })) {
+        chatSource = source
+        activeChat = null
+        renderChatSourceBar()
+      }
+    }
+    var all = document.querySelector('#chatSeg button[data-trash="0"]')
+    if (all) all.click()
+    await loadChats()
+    var hit = null
+    for (var i = 0; i < chatCache.length; i += 1) if (chatCache[i].id === id) { hit = chatCache[i]; break }
+    if (!hit) { toast('这个会话可能已被删除'); return }
+    await openChat(id)
   }
 
   /**
@@ -4542,6 +5124,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   var applyLiveChange = function (evt) {
     if (!evt || !evt.id) return
     if (chatMode === '1') return // 回收站视图不跟随普通变更
+    // DS 账号列表由客户端接口按账号刷新，不跟着通用变更事件走（否则每次都会触发官方列表刷新）
+    if (chatSource !== 'local') return
     var idx = -1
     for (var i = 0; i < chatCache.length; i += 1) {
       if (chatCache[i].id === evt.id) { idx = i; break }
@@ -5111,17 +5695,23 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       btn.onclick = function (e) { e.stopPropagation(); closeChatMenu(); fn() }
       menu.appendChild(btn)
     }
+    add('详情', 'info', false, function () { void openChatDetail(chat) })
+    add('迁移/复制', 'move', false, function () { openChatMigrate(chat) })
     add('重命名', 'rename', false, async function () {
       var name = prompt('新标题', chat.title || '')
       if (!name || !name.trim()) return
       try {
-        await api('/web/chats/' + encodeURIComponent(chat.id) + '/title', {
-          method: 'PATCH', body: JSON.stringify({ title: name.trim() }),
-        })
+        if (chatSource === 'local') {
+          await api('/web/chats/' + encodeURIComponent(chat.id) + '/title', { method: 'PATCH', body: JSON.stringify({ title: name.trim() }) })
+        } else {
+          await api('/api/v1/client/sessions/' + encodeURIComponent(chatSource) + '/' + encodeURIComponent(chat.id) + '/actions', {
+            method: 'POST', body: JSON.stringify({ action: 'rename', title: name.trim() }),
+          })
+        }
         toast('已重命名'); await loadChats(); if (activeChat === chat.id) await openChat(chat.id)
       } catch (e) { toast(e.message) }
     })
-    add(multiMode && selectedChats.has(chat.id) ? '取消选择' : '多选', 'multi', false, function () {
+    if (chatSource === 'local') add(multiMode && selectedChats.has(chat.id) ? '取消选择' : '多选', 'multi', false, function () {
       if (!multiMode) { multiMode = true; selectedChats = new Set([chat.id]) }
       else if (selectedChats.has(chat.id)) selectedChats.delete(chat.id)
       else selectedChats.add(chat.id)
@@ -5130,18 +5720,31 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     })
     add(chat.pinned ? '取消置顶' : '置顶', 'pin', false, async function () {
       try {
-        await api('/web/chats/' + encodeURIComponent(chat.id) + '/pin', { method: 'POST', body: '{}' })
+        if (chatSource === 'local') {
+          await api('/web/chats/' + encodeURIComponent(chat.id) + '/pin', { method: 'POST', body: '{}' })
+        } else {
+          await api('/api/v1/client/sessions/' + encodeURIComponent(chatSource) + '/' + encodeURIComponent(chat.id) + '/actions', {
+            method: 'POST', body: JSON.stringify({ action: 'pin', pinned: !chat.pinned }),
+          })
+        }
         toast(chat.pinned ? '已取消置顶' : '已置顶'); await loadChats()
       } catch (e) { toast(e.message) }
     })
     var hr = document.createElement('hr'); menu.appendChild(hr)
     add(chatMode === '1' ? '彻底删除' : '删除', 'trash', true, async function () {
       var msg = chatMode === '1' ? '彻底删除这条会话？不可恢复' : '删除这条会话？可在回收站恢复'
+      if (chatSource !== 'local') msg = '删除这条官方会话？删除后不可恢复'
       if (!confirm(msg)) return
       try {
-        var method = chatMode === '1' ? 'DELETE' : 'POST'
-        var path = '/web/chats/' + encodeURIComponent(chat.id) + (chatMode === '1' ? '?purge=1' : '/trash')
-        await api(path, { method: method, body: method === 'POST' ? '{}' : undefined })
+        if (chatSource === 'local') {
+          var method = chatMode === '1' ? 'DELETE' : 'POST'
+          var path = '/web/chats/' + encodeURIComponent(chat.id) + (chatMode === '1' ? '?purge=1' : '/trash')
+          await api(path, { method: method, body: method === 'POST' ? '{}' : undefined })
+        } else {
+          await api('/api/v1/client/sessions/' + encodeURIComponent(chatSource) + '/' + encodeURIComponent(chat.id) + '/actions', {
+            method: 'POST', body: JSON.stringify({ action: 'delete' }),
+          })
+        }
         if (activeChat === chat.id) {
           activeChat = null
           $('chatDetail').innerHTML = emptyDetail('还没有选中会话', '从左侧列表点一条，这里会显示完整对话、代码块与附件')
@@ -5172,7 +5775,10 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       return !keyword || String(c.title).toLowerCase().includes(keyword)
     })
     if (!list.length) {
-      box.innerHTML = '<div class="empty">' + (chatMode === '1' ? '回收站为空' : '还没有会话') + '</div>'
+      var emptyText = chatMode === '1'
+        ? (chatSource === 'local' ? '回收站为空' : 'DS 账号没有回收站：删除即不可恢复')
+        : '还没有会话'
+      box.innerHTML = '<div class="empty">' + emptyText + '</div>'
       return
     }
     // 置顶优先，其余按时间倒序（服务端已排好序）
@@ -5192,6 +5798,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       }
       var item = document.createElement('div')
       item.className = 'chat-item' + ((activeChat === c.id || (multiMode && selectedChats.has(c.id))) ? ' on' : '')
+      item.dataset.id = c.id
       // 首次出现（或距上次渲染后新增）的会话播放入场动画
       if (!renderedChatIds.has(c.id)) {
         item.classList.add('fresh')
@@ -5221,9 +5828,17 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       var tt = document.createElement('span')
       tt.textContent = c.title || '(无标题)'
       t.appendChild(tt)
+      if (c.sourceLabel) {
+        var badge = document.createElement('span')
+        badge.className = 'src-badge'
+        badge.textContent = c.sourceLabel
+        badge.title = '来源：' + c.sourceLabel
+        t.appendChild(badge)
+      }
       var m = document.createElement('div')
       m.className = 'm'
-      m.innerHTML = '<span>' + dateText(c.updatedAt) + '</span><span>rev ' + c.rev + '</span>' +
+      // DS 会话在本地只是索引（rev 0），显示 rev 没有意义
+      m.innerHTML = '<span>' + dateText(c.updatedAt) + '</span>' + (c.rev ? '<span>rev ' + c.rev + '</span>' : '') +
         (c.deleted ? '<span class="pill bad">已删除</span>' : '')
       main.appendChild(t); main.appendChild(m)
       item.appendChild(main)
@@ -5243,18 +5858,51 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     })
   }
 
-  var openChat = async function (id) {
+  var openChat = async function (id, opts) {
+    opts = opts || {}
     activeChat = id
     renderChatList()
+    // 侧边栏跟随：把当前会话滚到可视区中间（从附件页「会话」跳过来时也能看到它在列表里的位置）
+    try {
+      var box = $('chatItems')
+      var nodes = box ? box.querySelectorAll('.chat-item') : []
+      var activeEl = null
+      for (var ni = 0; ni < nodes.length; ni += 1) {
+        if (nodes[ni].dataset && nodes[ni].dataset.id === id) { activeEl = nodes[ni]; break }
+      }
+      if (activeEl && activeEl.scrollIntoView) activeEl.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    } catch (e) { /* ignore */ }
     var wrap = document.querySelector('.chats')
     if (wrap) wrap.classList.add('detail-open')
     var detail = $('chatDetail')
-    detail.innerHTML = emptyDetail('加载中…', '')
+    detail.innerHTML = emptyDetail(opts.refresh ? '重新从官方拉取…' : '加载中…', '')
+    var srcObj = null
+    for (var si = 0; si < chatSources.length; si += 1) { if (chatSources[si].id === chatSource) { srcObj = chatSources[si]; break } }
+    var isDs = Boolean(srcObj && srcObj.kind === 'ds')
     try {
-      var data = await api('/web/chats/' + encodeURIComponent(id))
-      var chat = data.chat
-      var payload = chat.payload || {}
-      var messages = Array.isArray(payload.messages) ? payload.messages : []
+      var chat = { title: '' }
+      var payload = {}
+      var messages = []
+      var deleted = false
+      var stale = false
+      var warning = ''
+      if (isDs) {
+        // DS 账号的会话一律走客户端接口：列表里可能只是 stub，这里会回官方取正文并写回本地
+        var qs = opts.refresh ? '?refresh=1' : ''
+        var res = await api('/api/v1/client/sessions/' + encodeURIComponent(chatSource) + '/' + encodeURIComponent(id) + qs)
+        var got = (res && res.data) || res || {}
+        chat = got.session || { id: id, title: '' }
+        messages = Array.isArray(got.messages) ? got.messages : []
+        payload = { title: chat.title || '', messages: messages }
+        stale = Boolean(got.stale)
+        warning = String(got.warning || '')
+      } else {
+        var data = await api('/web/chats/' + encodeURIComponent(id))
+        chat = data.chat
+        payload = chat.payload || {}
+        messages = Array.isArray(payload.messages) ? payload.messages : []
+        deleted = Boolean(chat.deleted)
+      }
       var head = document.createElement('div')
       head.className = 'chat-detail-head'
       // 窄屏下列表与详情二选一，这里给一个返回入口
@@ -5271,10 +5919,46 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       title.className = 't'
       title.textContent = payload.title || chat.title || '(无标题)'
       head.appendChild(title)
+      if (isDs) {
+        var chip = document.createElement('span')
+        chip.className = 'src-badge'
+        chip.style.marginLeft = '8px'
+        chip.textContent = sourceText(chatSources.find(function (s) { return s.id === chatSource }))
+        head.appendChild(chip)
+      } else if (chat.source === 'relay') {
+        var apiChip = document.createElement('span')
+        apiChip.className = 'src-badge'
+        apiChip.style.marginLeft = '8px'
+        apiChip.textContent = 'API'
+        head.appendChild(apiChip)
+      }
       var spacer = document.createElement('div')
       spacer.style.flex = '1'
       head.appendChild(spacer)
-      if (chat.deleted) {
+      if (isDs) {
+        var refetch = document.createElement('button')
+        refetch.className = 'ghost small'
+        refetch.textContent = '重新拉取'
+        refetch.title = '从 DeepSeek 官方重新读取这条会话'
+        refetch.onclick = function () { void openChat(id, { refresh: true }) }
+        head.appendChild(refetch)
+        var dsDel = document.createElement('button')
+        dsDel.className = 'danger small'
+        dsDel.textContent = '删除'
+        dsDel.onclick = async function () {
+          if (!confirm('删除这条官方会话？删除后不可恢复')) return
+          try {
+            var r = await api('/api/v1/client/sessions/' + encodeURIComponent(chatSource) + '/' + encodeURIComponent(id) + '/actions', {
+              method: 'POST', body: JSON.stringify({ action: 'delete' }),
+            })
+            activeChat = null
+            await loadChats()
+            detail.innerHTML = emptyDetail('已删除', '这条会话已从 DeepSeek 官方删除')
+            toast((r && r.data && r.data.warning) ? ('已删除，但官方返回：' + r.data.warning) : '已删除')
+          } catch (e) { toast(e.message) }
+        }
+        head.appendChild(dsDel)
+      } else if (deleted) {
         var restore = document.createElement('button')
         restore.className = 'ghost small'
         restore.textContent = '恢复'
@@ -5316,8 +6000,25 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       var msgs = document.createElement('div')
       msgs.className = 'chat-msgs'
       if (!messages.length) {
-        msgs.innerHTML = emptyDetail('这条会话没有消息', '可能导入时只有标题，或者内容为空')
+        if (isDs) {
+          // 不再用「这条会话没有消息」糊弄过去：给出原因和重试入口
+          msgs.innerHTML = emptyDetail(stale ? '这条会话的正文暂时没取到' : '官方还没返回这条会话的正文', warning || '可能是官方接口限流或网络波动，点下面的按钮重试')
+          var retry = document.createElement('button')
+          retry.className = 'ghost small'
+          retry.style.margin = '10px auto 0'
+          retry.textContent = '重新拉取正文'
+          retry.onclick = function () { void openChat(id, { refresh: true }) }
+          msgs.appendChild(retry)
+        } else {
+          msgs.innerHTML = emptyDetail('这条会话没有消息', '可能导入时只有标题，或者内容为空')
+        }
       } else {
+        if (stale) {
+          var staleTip = document.createElement('div')
+          staleTip.className = 'hint'
+          staleTip.textContent = '本地已有内容可读；从官方刷新失败：' + (warning || '未知原因')
+          msgs.appendChild(staleTip)
+        }
         messages.forEach(function (m) {
           var isUser = m.role === 'user'
           var bubble = document.createElement('div')
@@ -5558,7 +6259,57 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       detail.appendChild(head)
       detail.appendChild(msgs)
     } catch (e) {
-      detail.innerHTML = emptyDetail('加载失败', e.message)
+      // 读不到正文时也要给出可操作入口：重新拉取 / 删除，不能让用户卡在「加载失败」上
+      var msg = (e && e.message) || String(e)
+      var hit = null
+      for (var ci = 0; ci < chatCache.length; ci += 1) if (chatCache[ci].id === id) { hit = chatCache[ci]; break }
+      detail.innerHTML = ''
+      var errHead = document.createElement('div')
+      errHead.className = 'chat-detail-head'
+      var errBack = document.createElement('button')
+      errBack.className = 'ghost icon small back'
+      errBack.title = '返回会话列表'
+      errBack.innerHTML = '<svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>'
+      errBack.onclick = function () {
+        var w = document.querySelector('.chats')
+        if (w) w.classList.remove('detail-open')
+      }
+      errHead.appendChild(errBack)
+      var errTitle = document.createElement('div')
+      errTitle.className = 't'
+      errTitle.textContent = (hit && hit.title) || '(无标题)'
+      errHead.appendChild(errTitle)
+      var errSpacer = document.createElement('div')
+      errSpacer.style.flex = '1'
+      errHead.appendChild(errSpacer)
+      if (isDs) {
+        var errRetry = document.createElement('button')
+        errRetry.className = 'ghost small'
+        errRetry.textContent = '重新拉取'
+        errRetry.onclick = function () { void openChat(id, { refresh: true }) }
+        errHead.appendChild(errRetry)
+        var errDel = document.createElement('button')
+        errDel.className = 'danger small'
+        errDel.textContent = '删除'
+        errDel.onclick = async function () {
+          if (!confirm('删除这条官方会话？删除后不可恢复')) return
+          try {
+            await api('/api/v1/client/sessions/' + encodeURIComponent(chatSource) + '/' + encodeURIComponent(id) + '/actions', {
+              method: 'POST', body: JSON.stringify({ action: 'delete' }),
+            })
+            activeChat = null
+            await loadChats()
+            detail.innerHTML = emptyDetail('已删除', '官方删除失败时也已从本地列表移除')
+            toast('已删除')
+          } catch (err) { toast(err.message) }
+        }
+        errHead.appendChild(errDel)
+      }
+      detail.appendChild(errHead)
+      var errBox = document.createElement('div')
+      errBox.className = 'chat-msgs'
+      errBox.innerHTML = emptyDetail('加载失败', msg + (isDs ? '（可以点「重新拉取」重试，或直接删除这条记录）' : ''))
+      detail.appendChild(errBox)
     }
   }
 
@@ -5736,6 +6487,57 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     setText('dsListMeta', dsItems.length + ' 条 · 可同步 ' + syncable + ' · ' + dsTime(dsFetchedAt))
   }
 
+  var dsAttachmentStats = null
+  /** 附件归档统计：给「补齐缺失附件」按钮显示进度与是否需要点 */
+  var loadDsAttachmentStats = async function (refresh) {
+    if (!dsAccountId) {
+      if ($('dsFilesHint')) $('dsFilesHint').textContent = ''
+      return
+    }
+    try {
+      var s = await api('/api/v1/dsweb/attachments?account=' + encodeURIComponent(dsAccountId) + (refresh ? '&refresh=1' : ''))
+      dsAttachmentStats = s
+      if ($('dsFilesHint')) {
+        $('dsFilesHint').textContent = s.total
+          ? ('已归档 ' + s.archived + ' / 共 ' + s.total + '，缺失 ' + s.missing + '（' + (s.pendingSessions || 0) + ' 个会话）')
+          : '还没有附件记录'
+      }
+      if ($('dsFixFiles')) $('dsFixFiles').disabled = !s.missing
+    } catch (e) { /* 统计失败不影响主流程 */ }
+  }
+
+  /** 补齐：只重新下载「有官方 id、没有本地归档」的附件，不新增/不改写会话正文 */
+  var startDsBackfill = async function () {
+    if (!dsAccountId) { toast('先选择账号'); return }
+    var hint = dsAttachmentStats && dsAttachmentStats.missing
+      ? ('当前缺失 ' + dsAttachmentStats.missing + ' 个附件（' + dsAttachmentStats.pendingSessions + ' 个会话）。')
+      : ''
+    if (!confirm(hint + '\\n将用当前 DS 账号重新下载这些附件，每条会话之间会按「拉取间隔」限速。继续？')) return
+    try {
+      var r = await api('/api/v1/dsweb/backfill', { method: 'POST', body: JSON.stringify({ account: dsAccountId }) })
+      if (r.nothingTodo) {
+        toast('没有需要补齐的附件')
+        void loadDsAttachmentStats(true)
+        return
+      }
+      if (r.queued) {
+        showDsProgress('排队中：第 ' + (r.position || 1) + ' 位，前面的任务结束后自动开始（待补 ' + (r.pendingFiles || 0) + ' 个附件）')
+        toast('已有任务在运行，补齐请求已排队（第 ' + (r.position || 1) + ' 位）')
+        watchDsQueue()
+        return
+      }
+      dsJob = r.job
+      showDsProgress('补齐缺失附件：' + (r.total || 0) + ' 个会话 / ' + (r.pendingFiles || 0) + ' 个附件')
+      dsPoll()
+    } catch (e) {
+      if (/已有拉取任务/.test(String(e.message || ''))) {
+        var attached = await attachDsRunning()
+        if (attached) { toast('已有任务在运行，已接上进度'); return }
+      }
+      toast(e.message)
+    }
+  }
+
   var loadDsWeb = async function (accountId) {
     try {
       var q = accountId ? '?account=' + encodeURIComponent(accountId) : ''
@@ -5747,6 +6549,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       fillDsAsync(status.async)
       renderDsAccounts()
       renderDsQueue()
+      void loadDsAttachmentStats()
       // 已有任务在跑（或排队）：直接恢复进度显示，别让用户以为卡住
       if (status.activeJob && !dsJob) {
         dsJob = status.activeJob
@@ -5830,12 +6633,21 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         var pct = job.total ? Math.round((job.done * 100) / job.total) : (job.phase === 'listing' ? 3 : 0)
         setText('dsProgressPct', pct + '%')
         if ($('dsFill')) $('dsFill').style.width = Math.min(100, pct) + '%'
-        var summary = job.phase === 'listing'
-          ? '读取远端列表…'
-          : (!job.total ? '没有可拉取的会话' : ('拉取 ' + job.done + '/' + job.total))
+        var summary
+        if (job.scope === 'files') {
+          summary = '补齐附件 ' + job.done + '/' + job.total
+          if (job.pendingFiles) summary += ' · 待补 ' + job.pendingFiles + ' 个'
+        } else if (job.phase === 'listing') {
+          summary = '读取远端列表…'
+        } else {
+          summary = !job.total ? '没有可拉取的会话' : ('拉取 ' + job.done + '/' + job.total)
+        }
+        var backfillNote = job.backfill && job.scope !== 'files'
+          ? ' / 补附件会话 ' + job.backfill + '（成功 ' + job.backfillFiles + '，失败 ' + job.backfillFailed + '）'
+          : ''
         setText('dsProgressText', summary +
           ' · 新增 ' + job.imported + ' / 合并 ' + job.merged + ' / 跳过 ' + job.skipped +
-          ' / 附件 ' + job.files + ' / 失败 ' + job.failed)
+          ' / 附件 ' + job.files + ' / 失败 ' + job.failed + backfillNote)
         // 步骤行：附件进度 / 下一条倒计时，避免「卡在第一个」的错觉
         var stepText = ''
         if (job.nextInMs > 0) stepText = '下一条 ' + Math.ceil(job.nextInMs / 1000) + ' 秒后开始'
@@ -5845,10 +6657,15 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
         if (job.status === 'running') { dsPoll(); return }
         dsJob = ''
         if (job.status === 'done') {
-          toast('拉取完成：新增 ' + job.imported + '，合并 ' + job.merged + '，附件 ' + job.files)
+          if (job.scope === 'files') {
+            toast('附件补齐完成：新归档 ' + job.files + ' 个，失败 ' + job.fileFailed + ' 个')
+          } else {
+            toast('拉取完成：新增 ' + job.imported + '，合并 ' + job.merged + '，附件 ' + job.files)
+          }
           await loadChats()
           void loadDsWeb()
           void loadDsLibrary(true)
+          void loadDsAttachmentStats(true)
         } else if (job.status === 'cancelled') {
           toast('任务已取消')
         } else {
@@ -5878,7 +6695,8 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     if (scope === 'syncable' && !confirm('拉取 ' + syncable + ' 条可同步会话？')) return
     if (scope === 'all' && !confirm('全量拉取该账号下的全部 ' + dsItems.length + ' 条会话？会话多时会持续较久')) return
     try {
-      var body = { account: dsAccountId, mode: $('dsMode').value, withFiles: !$('dsWithFiles') || $('dsWithFiles').checked }
+      // 附件始终随会话一起下载（已归档的不会重复下载），不再提供关闭选项
+      var body = { account: dsAccountId, mode: $('dsMode').value, withFiles: true }
       if (scope === 'all') body.all = true
       else if (scope === 'syncable') body.syncable = true
       else body.ids = ids
@@ -6079,7 +6897,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     if (name === 'dashboard') { pollUsage(); loadSeries() }
     if (name === 'chats') { loadChats(); startWebLive() }
     if (name === 'devices') loadDevices()
-    if (name === 'upstream') switchUpTab(upTab || 'configured')
+    if (name === 'upstream') { switchUpTab(upTab || 'configured'); void loadUpDsStatus() }
     if (name === 'sync' && state) {
       setText('sChats', state.counts ? state.counts.chats : 0)
       setText('sTrash', state.counts ? state.counts.trash : 0)
@@ -6234,8 +7052,16 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   document.querySelectorAll('#chatSeg button').forEach(function (b) {
     b.onclick = function () {
       chatMode = b.getAttribute('data-trash')
-      $('clearTrashBtn').classList.toggle('hidden', chatMode !== '1')
+      $('clearTrashBtn').classList.toggle('hidden', chatMode !== '1' || chatSource !== 'local')
+  void loadChatSources()
       document.querySelectorAll('#chatSeg button').forEach(function (x) { x.classList.toggle('on', x === b) })
+      if (chatMode === 'files') {
+        // 附件页：整块替换会话三栏
+        setAttMode(true)
+        if (!attState.loaded) void loadAttachments(true)
+        return
+      }
+      setAttMode(false)
       activeChat = null
       $('chatDetail').innerHTML = emptyDetail('还没有选中会话', '从左侧列表点一条，这里会显示完整对话、代码块与附件')
       // 整列表淡入，让「全部 ↔ 回收站」的切换有明确的空间感
@@ -6249,9 +7075,43 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
       loadChats()
     }
   })
-  $('clearTrashBtn').classList.toggle('hidden', chatMode !== '1')
+  $('clearTrashBtn').classList.toggle('hidden', chatMode !== '1' || chatSource !== 'local')
+  void loadChatSources()
+
+  var attSearchTimer = null
+  if ($('attSearch')) {
+    $('attSearch').addEventListener('input', function () {
+      var v = String($('attSearch').value || '').trim()
+      if (attSearchTimer) clearTimeout(attSearchTimer)
+      attSearchTimer = setTimeout(function () {
+        attState.q = v
+        void loadAttachments(true)
+      }, 280)
+    })
+  }
+  if ($('attKind')) {
+    $('attKind').onchange = function () {
+      attState.kind = $('attKind').value || ''
+      void loadAttachments(true)
+    }
+  }
+  if ($('attMore')) {
+    $('attMore').onclick = function () { void loadAttachments(false) }
+  }
+  // 划到底部自动加载：附件页是滚动容器，观察底部哨兵即可
+  var attObserver = null
+  if ('IntersectionObserver' in window && $('attSentinel') && $('attPanel')) {
+    attObserver = new IntersectionObserver(function (entries) {
+      if (!attMode() || attState.loading) return
+      if (!entries.some(function (e) { return e.isIntersecting })) return
+      if (attState.items.length >= attState.total) return
+      void loadAttachments(false)
+    }, { root: $('attPanel'), rootMargin: '320px 0px' })
+    attObserver.observe($('attSentinel'))
+  }
 
   $('chatSearch').addEventListener('input', function () {
+    if (chatMode === 'files') return
     if (!document.querySelector('[data-view="chats"]').classList.contains('hidden')) renderChatList()
   })
 
@@ -6411,6 +7271,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
     $('dsPullSyncable').onclick = function () { void startDsPull('syncable') }
     $('dsPullSelected').onclick = function () { void startDsPull('selected') }
     $('dsPullAll').onclick = function () { void startDsPull('all') }
+    if ($('dsFixFiles')) $('dsFixFiles').onclick = function () { void startDsBackfill() }
     $('dsAutoSave').onclick = function () { void saveDsSchedule() }
     $('dsAsyncSave').onclick = function () { void saveDsAsync() }
     $('dsCancel').onclick = function () { void cancelDsJob() }
@@ -6864,7 +7725,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
   $('clearTrashBtn').onclick = async function () {
     if (!confirm('清空回收站？其中的会话将被彻底删除，不可恢复')) return
     try {
-      var r = await api('/web/chats/trash', { method: 'DELETE' })
+      var r = await api('/web/chats/trash?source=local', { method: 'DELETE' })
       toast('已清空 ' + r.count + ' 条')
       await load(); await loadChats()
     } catch (e) { toast(e.message) }
@@ -6960,3 +7821,5 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 </script>
 </body>
 </html>`
+
+

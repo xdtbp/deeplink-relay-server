@@ -18,20 +18,27 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { config } from './config.mjs'
 import { log } from './http.mjs'
+import { detectImageLib, compressImage } from './image-codec.mjs'
 
 const IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/bmp'])
 
+export const CPU_COUNT = Math.max(1, os.cpus()?.length || 4)
+
 /**
- * 处理速度档位：并发越高越快，压缩级别越低越快（体积略大）。
- * threads 按「核数 / 并发」分配，避免多个 ffmpeg 抢满所有核心反而更慢。
+ * 处理速度档位 = 纯并发数，不参与编码参数：
+ *   快速   → 全部核心
+ *   标准   → 1/4 核心（至少 1）
+ *   省资源 → 单核
+ *
+ * 早期版本把「并发」和「压缩级别 / 缩放滤镜」绑在一起，于是「快速」出的文件更大，
+ * 看起来像「处理速度影响文件大小」。现在三档用同一套编码参数，产出体积完全一致，
+ * 只有耗时不同。threads 按「核数 / 并发」分配，避免多个子进程抢满所有核心反而更慢。
  */
 export const SPEEDS = {
-  fast: { key: 'fast', label: '快速', concurrency: 4, compressionLevel: 1, scaleFlags: 'bicubic' },
-  normal: { key: 'normal', label: '标准', concurrency: 2, compressionLevel: 4, scaleFlags: 'bicubic' },
-  eco: { key: 'eco', label: '省资源', concurrency: 1, compressionLevel: 6, scaleFlags: 'lanczos' },
+  fast: { key: 'fast', label: '快速', concurrency: CPU_COUNT, compressionLevel: 4, scaleFlags: 'bicubic', cores: 'all' },
+  normal: { key: 'normal', label: '标准', concurrency: Math.max(1, Math.round(CPU_COUNT / 4)), compressionLevel: 4, scaleFlags: 'bicubic', cores: 'quarter' },
+  eco: { key: 'eco', label: '省资源', concurrency: 1, compressionLevel: 4, scaleFlags: 'bicubic', cores: 'one' },
 }
-
-const CPU_COUNT = Math.max(1, os.cpus()?.length || 4)
 
 export const PRESETS = {
   balanced: {
@@ -212,6 +219,8 @@ const view = (job) => ({
   label: job.options.label,
   speed: job.options.speed,
   speedLabel: job.speedCfg?.label ?? '',
+  engine: job.engine ?? '',
+  codec: job.codec ?? '',
   concurrency: job.concurrency,
   options: job.options,
   total: job.total,
@@ -230,10 +239,70 @@ const view = (job) => ({
   log: job.log.slice(-80),
 })
 
-const runOne = (job, item) => new Promise((resolve) => {
+/**
+ * 后处理：收益校验 → 写新 blob → 更新 app_files → 清理旧 blob。
+ * sharp 与 ffmpeg 两条编码路径共用。
+ */
+const finishOne = (job, item, out, mime) => {
+  try {
+    let size = 0
+    try { size = statSync(out).size } catch { size = 0 }
+    if (!size) {
+      try { unlinkSync(out) } catch { /* 忽略 */ }
+      return { ok: false, reason: '输出为空' }
+    }
+    // 收益不足 2% 就放弃，避免为了几十字节折腾
+    if (size >= item.size * 0.98) {
+      try { unlinkSync(out) } catch { /* 忽略 */ }
+      return { ok: false, reason: '收益不足', skipped: true }
+    }
+    const data = readFileSync(out)
+    const nextSha = createHash('sha256').update(data).digest('hex')
+    const target = job.files.blobPath(nextSha)
+    if (!existsSync(target)) {
+      mkdirSync(path.dirname(target), { recursive: true })
+      renameSync(out, target)
+    } else {
+      try { unlinkSync(out) } catch { /* 忽略 */ }
+    }
+    job.store.updateAppFileBlob(item.sha, nextSha, size, mime)
+    const src = job.files.blobPath(item.sha)
+    if (job.store.countAppFilesBySha(item.sha) === 0) {
+      try { unlinkSync(src) } catch { /* 已被别的任务处理 */ }
+    }
+    return { ok: true, size, nextSha }
+  } catch (error) {
+    try { unlinkSync(out) } catch { /* 忽略 */ }
+    return { ok: false, reason: error.message }
+  }
+}
+
+const outPathOf = (job) => path.join(job.files.tmpDir, `${randomUUID()}.${job.options.format === 'jpeg' ? 'jpg' : 'webp'}`)
+
+/** 内置 sharp：纯进程内编码，不启动子进程 */
+const runOneSharp = async (job, item) => {
+  const out = outPathOf(job)
+  try {
+    const input = readFileSync(job.files.blobPath(item.sha))
+    // effort 固定，不随「处理速度」变化：档位只改并发，产出的文件大小一致
+    const got = await compressImage(input, {
+      maxDim: job.options.maxDim,
+      quality: job.options.quality,
+      format: job.options.format,
+      effort: 4,
+    })
+    writeFileSync(out, got.data)
+    return finishOne(job, item, out, got.mime)
+  } catch (error) {
+    try { unlinkSync(out) } catch { /* 忽略 */ }
+    return { ok: false, reason: 'sharp 编码失败：' + (error?.message ?? String(error)).slice(0, 160) }
+  }
+}
+
+/** 兜底：外部 ffmpeg（用户自己装了、或 sharp 装不上时） */
+const runOneFfmpeg = (job, item) => new Promise((resolve) => {
   const src = job.files.blobPath(item.sha)
-  const ext = job.options.format === 'jpeg' ? 'jpg' : 'webp'
-  const out = path.join(job.files.tmpDir, `${randomUUID()}.${ext}`)
+  const out = outPathOf(job)
   const args = [
     '-hide_banner', '-loglevel', 'error', '-y',
     '-i', src,
@@ -259,54 +328,32 @@ const runOne = (job, item) => new Promise((resolve) => {
     resolve({ ok: false, reason: error.message })
   })
   child.on('close', (code) => {
-    try {
-      if (code !== 0) {
-        try { unlinkSync(out) } catch { /* 忽略 */ }
-        resolve({ ok: false, reason: stderr.trim().slice(0, 200) || `ffmpeg 退出码 ${code}` })
-        return
-      }
-      const size = statSync(out).size
-      if (!size) {
-        try { unlinkSync(out) } catch { /* 忽略 */ }
-        resolve({ ok: false, reason: '输出为空' })
-        return
-      }
-      // 收益不足 2% 就放弃，避免为了几十字节折腾
-      if (size >= item.size * 0.98) {
-        try { unlinkSync(out) } catch { /* 忽略 */ }
-        resolve({ ok: false, reason: '收益不足', skipped: true })
-        return
-      }
-      const data = readFileSync(out)
-      const nextSha = createHash('sha256').update(data).digest('hex')
-      const mime = job.options.format === 'jpeg' ? 'image/jpeg' : 'image/webp'
-      const target = job.files.blobPath(nextSha)
-      if (!existsSync(target)) {
-        mkdirSync(path.dirname(target), { recursive: true })
-        renameSync(out, target)
-      } else {
-        try { unlinkSync(out) } catch { /* 忽略 */ }
-      }
-      job.store.updateAppFileBlob(item.sha, nextSha, size, mime)
-      if (job.store.countAppFilesBySha(item.sha) === 0) {
-        try { unlinkSync(src) } catch { /* 已被别的任务处理 */ }
-      }
-      resolve({ ok: true, size, nextSha })
-    } catch (error) {
+    if (code !== 0) {
       try { unlinkSync(out) } catch { /* 忽略 */ }
-      resolve({ ok: false, reason: error.message })
+      resolve({ ok: false, reason: stderr.trim().slice(0, 200) || `ffmpeg 退出码 ${code}` })
+      return
     }
+    resolve(finishOne(job, item, out, job.options.format === 'jpeg' ? 'image/jpeg' : 'image/webp'))
   })
 })
+
+const runOne = (job, item) => (job.engine === 'sharp' ? runOneSharp(job, item) : runOneFfmpeg(job, item))
+
 
 export const startCompress = (ctx, options, { userId = '' } = {}) => {
   if (ACTIVE && JOBS.get(ACTIVE)?.status === 'running') {
     throw Object.assign(new Error('已有压缩任务在运行'), { status: 409, code: 'busy' })
   }
+  const lib = detectImageLib()
   const ff = detectFfmpeg()
-  if (!ff.available) {
-    throw Object.assign(new Error('没有找到 ffmpeg，无法压缩附件'), { status: 400, code: 'ffmpeg_missing' })
+  const engine = lib.available ? 'sharp' : ff.available ? 'ffmpeg' : ''
+  if (!engine) {
+    throw Object.assign(
+      new Error('没有可用的图片编码器：内置 sharp 未安装，也没找到 ffmpeg。源码版请先运行「安装依赖」；或安装 ffmpeg 并设置 RELAY_FFMPEG'),
+      { status: 400, code: 'codec_missing' }
+    )
   }
+  const codec = engine === 'sharp' ? 'sharp ' + (lib.version || '') : 'ffmpeg ' + (ff.version || '')
   const { stats, candidates } = scanCandidates(ctx, options)
   const speedCfg = SPEEDS[options.speed] ?? SPEEDS.normal
   const concurrency = Math.max(1, Math.min(speedCfg.concurrency, CPU_COUNT))
@@ -316,6 +363,8 @@ export const startCompress = (ctx, options, { userId = '' } = {}) => {
     status: 'running',
     options,
     speedCfg,
+    engine,
+    codec,
     concurrency,
     threads: Math.max(1, Math.floor(CPU_COUNT / concurrency)),
     ffmpeg: ff.path,
@@ -340,7 +389,7 @@ export const startCompress = (ctx, options, { userId = '' } = {}) => {
   JOBS.set(job.id, job)
   ACTIVE = job.id
   const push = (text) => job.log.push({ at: Date.now(), text })
-  push(`开始：${options.label} · ${speedCfg.label}（并发 ${concurrency}）· 最长边 ${options.maxDim} · 质量 ${options.quality} · ${options.format.toUpperCase()}`)
+  push(`开始：${options.label} · ${speedCfg.label}（并发 ${concurrency}）· 最长边 ${options.maxDim} · 质量 ${options.quality} · ${options.format.toUpperCase()} · 引擎 ${codec}`)
   push(`候选 ${candidates.length} 个，共 ${(stats.candidateBytes / 1048576).toFixed(1)} MB`)
 
   void (async () => {

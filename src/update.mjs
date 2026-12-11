@@ -82,13 +82,23 @@ const baseInfo = () => ({
   releaseName: '',
   releaseUrl: '',
   downloadUrl: '',
+  sha256: '',
   publishedAt: 0,
   notes: '',
   repo: config.update.repo,
   source: config.update.url ? 'manifest' : 'github',
   tokenConfigured: Boolean(config.update.token),
+  auto: Boolean(config.update.auto),
+  assetSuffix: config.update.assetSuffix,
+  window: config.update.autoWindow || '',
   checkedAt: Date.now(),
 })
+
+/** 发布包摘要：只接受 64 位十六进制，兼容 GitHub 的 `sha256:...` 写法 */
+const normalizeSha256 = (value) => {
+  const text = String(value ?? '').trim().toLowerCase().replace(/^sha256:/, '')
+  return /^[a-f0-9]{64}$/.test(text) ? text : ''
+}
 
 /** 自定义清单：{ version, url, notes, name, publishedAt } */
 const readManifest = async () => {
@@ -110,6 +120,7 @@ const readManifest = async () => {
     releaseName: String(body.name ?? ''),
     releaseUrl: String(body.url ?? body.html_url ?? ''),
     downloadUrl: String(body.downloadUrl ?? body.zip ?? body.url ?? ''),
+    sha256: normalizeSha256(body.sha256 ?? body.digest ?? body.assetSha256 ?? body.checksum),
     publishedAt: Date.parse(body.publishedAt ?? body.published_at ?? '') || 0,
     notes: truncate(body.notes ?? body.body ?? ''),
   }
@@ -138,9 +149,15 @@ const readGitHub = async () => {
   const body = await res.json()
   const version = body.tag_name ?? body.name ?? ''
   if (!parseVersion(version)) throw new Error('发布页的 tag 不是合法版本号')
-  // 优先用 Release 里上传的 zip 资产；没有就退回 GitHub 的源码归档
+  // 优先按配置的后缀选资产（默认 -src.zip：只更新代码，体积最小）；
+  // 没有匹配再退回任意 zip。自动更新会校验 SHA256，不受下载顺序影响。
   const assets = Array.isArray(body.assets) ? body.assets : []
-  const asset = assets.find((item) => /\.zip$/i.test(String(item?.name ?? '')) && Number(item?.size ?? 0) > 0)
+  const usable = assets.filter((item) => /\.zip$/i.test(String(item?.name ?? '')) && Number(item?.size ?? 0) > 0)
+  const suffix = String(config.update.assetSuffix || '').toLowerCase()
+  const asset =
+    (suffix ? usable.find((item) => String(item?.name ?? '').toLowerCase().endsWith(suffix)) : null) ||
+    usable[0] ||
+    null
   return {
     latest: String(version).replace(/^[vV]/, ''),
     releaseName: String(body.name ?? ''),
@@ -149,6 +166,8 @@ const readGitHub = async () => {
       String(body.zipball_url ?? '') ||
       `https://github.com/${config.update.repo}/archive/refs/tags/${body.tag_name}.zip`,
     assetName: String(asset?.name ?? ''),
+    assetSize: Number(asset?.size) || 0,
+    sha256: normalizeSha256(asset?.digest ?? asset?.sha256 ?? ''),
     publishedAt: Date.parse(body.published_at ?? '') || 0,
     notes: truncate(body.body ?? ''),
   }

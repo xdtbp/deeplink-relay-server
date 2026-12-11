@@ -56,7 +56,10 @@ if (restoreFrom) {
   }
 }
 
-const child = spawn(process.execPath, ['src/server.mjs'], {
+const child = spawn(process.execPath, [
+  ...(existsSync(path.join(cwd, '.env')) ? ['--env-file=.env'] : []),
+  'src/server.mjs',
+], {
   cwd,
   env: process.env,
   detached: true,

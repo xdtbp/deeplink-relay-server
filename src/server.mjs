@@ -32,6 +32,8 @@ import { repairSessions } from './session-repair.mjs'
 import { createDshBalanceTimer } from './dsh-balance.mjs'
 import { createUpstreamBalanceTimer } from './upstream-balance.mjs'
 import { announceUpdate } from './update.mjs'
+import { checkForUpdate } from './update.mjs'
+import { applyUpdate, inUpdateWindow, recoverPendingUpdate, updateState } from './self-update.mjs'
 import { startDsWebScheduler } from './dsweb-routes.mjs'
 
 const store = new Store()
@@ -242,7 +244,11 @@ const maintenance = () => {
     store.pruneCalls(Date.now() - policy.callsDays * 86400_000)
     store.pruneChanges(Date.now() - policy.syncDays * 86400_000)
     const purged = store.pruneTrash(Date.now() - policy.trashDays * 86400_000)
-    if (purged > 0) log.info('trash.pruned', { count: purged, retentionDays: policy.trashDays })
+    if (purged > 0) {
+      log.info('trash.pruned', { count: purged, retentionDays: policy.trashDays })
+      // 回收站清掉后，附件记录已删；顺手清没有引用的 blob，避免磁盘只增不减
+      try { files.pruneOrphanBlobs() } catch (error) { log.warn('files.prune_failed', { message: error.message }) }
+    }
     store.optimize()
     cleanupImportTmp()
     maybeBackup()
@@ -265,13 +271,38 @@ const checkpointTimer = setInterval(() => {
 }, 30 * 60_000)
 checkpointTimer.unref()
 
-/** 长跑进程也别忘了新版本：每 6 小时复查一次，只有真的有新版才打印 */
-const updateTimer = config.update.enabled
-  ? setInterval(() => {
-      void announceUpdate({ quiet: true })
-    }, 6 * 3600_000)
-  : null
-if (updateTimer) updateTimer.unref()
+/** 自动更新：只在显式开启时执行；下载/预检期间服务仍在线，最后才短暂重启 */
+const updateBusy = () => ['preparing', 'downloading', 'extracting', 'restarting', 'applying', 'verifying'].includes(String(updateState().status))
+const autoUpdateTick = async () => {
+  if (!config.update.enabled || !config.update.auto) return
+  if (!inUpdateWindow()) {
+    log.debug('update.auto_outside_window', { window: config.update.autoWindow })
+    return
+  }
+  if (updateBusy()) return
+  try {
+    const info = await checkForUpdate({ force: false })
+    if (!info.ok || !info.hasUpdate) return
+    const result = await applyUpdate({ force: false, store })
+    if (result?.started) log.info('update.auto_started', { target: updateState().target })
+  } catch (error) {
+    log.warn('update.auto_failed', { message: error?.message ?? String(error) })
+  }
+}
+
+let updateTimer = null
+let autoUpdateTimer = null
+if (config.update.enabled && config.update.auto) {
+  // 启动后留出 60 秒让服务完全就绪，再检查一次；之后按配置间隔检查
+  setTimeout(() => { void autoUpdateTick() }, 60_000).unref()
+  autoUpdateTimer = setInterval(() => { void autoUpdateTick() }, config.update.autoIntervalMs)
+  autoUpdateTimer.unref()
+} else if (config.update.enabled) {
+  updateTimer = setInterval(() => {
+    void announceUpdate({ quiet: true })
+  }, 6 * 3600_000)
+  updateTimer.unref()
+}
 
 // 官方聊天记录定时拉取：每 10 秒扫描一次，按账号自己的间隔触发
 startDsWebScheduler({ store })
@@ -336,6 +367,8 @@ const start = async () => {
   const info = await bootstrap()
   server.listen(config.port, config.host, () => {
     banner(info)
+    // 上次更新若在重启窗口中被中断，启动后先对账 pending/state
+    setTimeout(() => { try { recoverPendingUpdate() } catch (error) { log.warn('update.recover_failed', { message: error?.message ?? String(error) }) } }, 1200).unref()
     // 隧道出口指向这个端口时，会自动补 X-Forwarded-Proto: https
     bridgeServer = startHttpsBridge({
       port: config.httpsBridgePort,
@@ -364,8 +397,8 @@ const start = async () => {
         }
       }
     }, 12_000).unref()
-    // 检查更新：只读 GitHub 元数据，1.5 秒后跑，避免和启动日志抢屏
-    if (config.update.enabled) {
+    // 检查更新：只读 GitHub 元数据，1.5 秒后跑，避免和启动日志抢屏（自动模式由 autoUpdateTick 负责）
+    if (config.update.enabled && !config.update.auto) {
       setTimeout(() => {
         void announceUpdate()
       }, 1500).unref()
@@ -385,6 +418,7 @@ const shutdown = (signal) => {
   clearInterval(maintenanceTimer)
   clearInterval(checkpointTimer)
   if (updateTimer) clearInterval(updateTimer)
+  if (autoUpdateTimer) clearInterval(autoUpdateTimer)
   if (redirectServer) {
     try {
       redirectServer.close()

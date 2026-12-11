@@ -190,6 +190,19 @@ CREATE TABLE IF NOT EXISTS app_file_refs (
 CREATE INDEX IF NOT EXISTS idx_file_refs_file ON app_file_refs(file_id);
 `
 
+/** 从会话正文里取出本地归档附件 id（file_xxx），用于维护 app_file_refs 索引 */
+const collectFileIds = (payload) => {
+  const ids = new Set()
+  const messages = Array.isArray(payload?.messages) ? payload.messages : []
+  for (const message of messages) {
+    for (const file of message?.files ?? []) {
+      const id = String(file?.id ?? '')
+      if (/^file_[A-Za-z0-9_-]{6,64}$/.test(id)) ids.add(id)
+    }
+  }
+  return [...ids]
+}
+
 export class Store {
   #db
   #stmts = new Map()
@@ -229,6 +242,11 @@ export class Store {
     this.#migrateV17()
     this.#migrateV18()
     this.#migrateV19()
+    this.#migrateV20()
+    this.#migrateV21()
+    this.#migrateV22()
+    this.#migrateV23()
+    this.#migrateV24()
     // 索引依赖迁移后的列，必须放在 #migrate 之后；老库不会因缺列而失败
     this.#db.exec('CREATE INDEX IF NOT EXISTS idx_calls_user_service ON calls(user_id, service, at)')
     // 品牌统一：旧库的默认显示名改成中性名称。放在迁移之外无条件执行（幂等），
@@ -475,6 +493,152 @@ export class Store {
     this.#db.exec('PRAGMA user_version = 19;')
   }
 
+  /**
+   * v20：客户端接口 v3 —— 会话分源、DS 账号启用开关、任务表与缓存表。
+   * 已有官方拉取会话（payload.source=deepseek-web）归到默认 DS 账号源，其余保留 local。
+   */
+  #migrateV20() {
+    const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
+    if (version >= 20) return
+    const cols = (table) => new Set(this.#db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name))
+    const sessionCols = cols('sessions')
+    if (!sessionCols.has('source')) this.#db.exec("ALTER TABLE sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'local'")
+    if (!sessionCols.has('origin')) this.#db.exec("ALTER TABLE sessions ADD COLUMN origin TEXT NOT NULL DEFAULT 'sync'")
+    if (!sessionCols.has('link_source')) this.#db.exec("ALTER TABLE sessions ADD COLUMN link_source TEXT NOT NULL DEFAULT ''")
+    if (!sessionCols.has('link_remote_id')) this.#db.exec("ALTER TABLE sessions ADD COLUMN link_remote_id TEXT NOT NULL DEFAULT ''")
+    this.#db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_source ON sessions(user_id, source, updated_at)')
+    if (!cols('ds_web_accounts').has('enabled')) this.#db.exec('ALTER TABLE ds_web_accounts ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1')
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS client_jobs (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL,
+      payload TEXT NOT NULL DEFAULT '{}', plan TEXT NOT NULL DEFAULT '',
+      progress TEXT NOT NULL DEFAULT '{}', prompts TEXT NOT NULL DEFAULT '[]',
+      result TEXT NOT NULL DEFAULT '', events TEXT NOT NULL DEFAULT '[]',
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, finished_at INTEGER NOT NULL DEFAULT 0
+    )`)
+    this.#db.exec('CREATE INDEX IF NOT EXISTS idx_client_jobs_user ON client_jobs(user_id, created_at)')
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS client_cache (
+      key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL
+    )`)
+    try {
+      const accounts = this.#db.prepare('SELECT id FROM ds_web_accounts ORDER BY is_default DESC, created_at ASC').all()
+      const dsSource = accounts.length ? 'ds:' + accounts[0].id : ''
+      if (dsSource) {
+        const rows = this.#db.prepare("SELECT id, user_id, payload, encoding FROM sessions WHERE source = 'local'").all()
+        const update = this.#db.prepare('UPDATE sessions SET source = ?, origin = ? WHERE id = ? AND user_id = ?')
+        for (const row of rows) {
+          let payload = null
+          try {
+            payload = this.#decode(row)
+          } catch {
+            payload = null
+          }
+          if (String(payload?.source ?? '') === 'deepseek-web') update.run(dsSource, 'pull', row.id, row.user_id)
+        }
+      }
+    } catch {
+      /* 老库结构差异时忽略 */
+    }
+    this.#db.exec('PRAGMA user_version = 20;')
+  }
+
+  /** v21：修复历史遗留的乱码文件名（UTF-8 被按 latin1 读出） */
+  #migrateV21() {
+    const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
+    if (version >= 21) return
+    const fix = (name) => {
+      const text = String(name || '')
+      if (!text) return text
+      try {
+        const decoded = Buffer.from(text, 'latin1').toString('utf8')
+        if (decoded && !decoded.includes('\uFFFD') && /[\u4e00-\u9fa5]/.test(decoded) && !/[\u4e00-\u9fa5]/.test(text)) return decoded
+      } catch { /* 保持原样 */ }
+      try {
+        if (/%[0-9A-Fa-f]{2}/.test(text)) {
+          const decoded = decodeURIComponent(text)
+          if (decoded && decoded !== text) return decoded
+        }
+      } catch { /* 保持原样 */ }
+      return text
+    }
+    try {
+      const files = this.#stmt('SELECT id, name FROM app_files WHERE deleted = 0').all()
+      const updateFile = this.#stmt('UPDATE app_files SET name = ? WHERE id = ?')
+      for (const row of files) {
+        const next = fix(row.name)
+        if (next !== row.name) updateFile.run(next, row.id)
+      }
+    } catch { /* 忽略 */ }
+    try {
+      const rows = this.#stmt('SELECT id, user_id, payload, encoding FROM sessions WHERE deleted = 0').all()
+      const update = this.#stmt('UPDATE sessions SET payload = ?, size = ?, encoding = ? WHERE id = ? AND user_id = ?')
+      for (const row of rows) {
+        let payload = null
+        try { payload = this.#decode(row) } catch { payload = null }
+        if (!payload || !Array.isArray(payload.messages)) continue
+        let changed = false
+        for (const message of payload.messages) {
+          for (const file of message.files ?? []) {
+            const next = fix(file.name)
+            if (next !== file.name) { file.name = next; changed = true }
+          }
+        }
+        if (!changed) continue
+        const encoded = this.#encode(payload)
+        update.run(encoded.blob, encoded.size, encoded.encoding, row.id, row.user_id)
+      }
+    } catch { /* 忽略 */ }
+    this.#db.exec('PRAGMA user_version = 21;')
+  }
+
+  /**
+   * v22：清掉「空 id / 空标题占位」脏会话。
+   *
+   * 历史上有一次官方接口返回了不含 chat_session.id 的详情，落库成 id='' 的行；
+   * 这类行在列表里显示为「官方会话」，点开 404、删除也 404（路由匹配不到空 id），
+   * 表现为「无法读取 / 无法加载详情 / 删不掉」。这里一次性清理。
+   */
+  #migrateV22() {
+    const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
+    if (version >= 22) return
+    try {
+      this.#db.exec("DELETE FROM sessions WHERE TRIM(id) = ''")
+      this.#db.exec("DELETE FROM changes WHERE TRIM(session_id) = ''")
+    } catch { /* 老库结构差异时忽略 */ }
+    this.#db.exec('PRAGMA user_version = 22;')
+  }
+
+  /**
+   * v23：DS 账号改为官方实时映射，本地不再保存 `ds:*` 会话。
+   * 历史遗留的 ds:* 行（拉取归档、导入误打标）统一并入「本地 / API」，
+   * 保证 199皓 只显示官方实时列表，不会和本地归档串台。
+   */
+  #migrateV23() {
+    const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
+    if (version >= 23) return
+    try {
+      this.#db.exec("UPDATE sessions SET source = 'local' WHERE source LIKE 'ds:%'")
+    } catch { /* 老库结构差异时忽略 */ }
+    this.#db.exec('PRAGMA user_version = 23;')
+  }
+
+  /**
+   * v24：附件跟随会话进回收站。
+   * 之前删除会话只标记会话本身，附件记录仍是 deleted=0，于是「100 条会话却有 800 多个附件」
+   * 全是回收站会话遗留的。这里补上 deleted_at 列，并一次性把「没有任何存活会话引用」的
+   * 旧附件标记为删除（保留 24 小时内新上传的，避免误伤刚上传还没发出去的附件）。
+   */
+  #migrateV24() {
+    const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
+    if (version >= 24) return
+    const cols = new Set(this.#db.prepare('PRAGMA table_info(app_files)').all().map((row) => row.name))
+    if (!cols.has('deleted_at')) {
+      this.#db.exec('ALTER TABLE app_files ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0')
+    }
+    // 历史遗留附件不在这里直接对账：老库的 app_file_refs 可能是空的，
+    // 先删会把存活会话的附件一起误删。改为打开附件页时「先重建索引、再对账」。
+    this.#db.exec('PRAGMA user_version = 24;')
+  }
+
   /** v15：第三方/API 上游的模型目录与协议；能力链条目可绑定模型 */
   #migrateV15() {
     const version = this.#db.prepare('PRAGMA user_version').get()?.user_version ?? 0
@@ -714,6 +878,194 @@ export class Store {
     ).all(userId, String(afterId ?? ''), n)
   }
 
+  /** 附件页：按文件名 / 所属会话标题搜索，支持只看图片或只看文件 */
+  searchAppFiles(userId, { q = '', kind = '', limit = 60, offset = 0 } = {}) {
+    const where = ['user_id = ?', 'deleted = 0']
+    const args = [userId]
+    if (kind === 'image') where.push('is_image = 1')
+    else if (kind === 'file') where.push('is_image = 0')
+    const text = String(q ?? '').trim()
+    if (text) {
+      const like = `%${text.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`
+      where.push(
+        `(name LIKE ? ESCAPE '\\' OR id IN (
+            SELECT file_id FROM app_file_refs
+            WHERE user_id = ? AND session_id IN (
+              SELECT id FROM sessions WHERE user_id = ? AND title LIKE ? ESCAPE '\\'
+            )))`
+      )
+      args.push(like, userId, userId, like)
+    }
+    const clause = where.join(' AND ')
+    const total =
+      this.#stmt(`SELECT COUNT(*) AS c FROM app_files WHERE ${clause}`).get(...args)?.c ?? 0
+    const rows = this.#stmt(
+      `SELECT id, size, mime, name, is_image, remote_id, created_at
+       FROM app_files WHERE ${clause}
+       ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
+    ).all(...args, Math.min(500, Math.max(1, limit)), Math.max(0, offset))
+    return { total, rows }
+  }
+
+  /**
+   * 本地附件搜索（只查本地归档，不涉及 DS 账号的远端附件）。
+   * 只按文件名匹配；可限定 kind=image/file 与某个会话。
+   */
+  searchLocalFiles(userId, { q = '', kind = '', sessionId = '', limit = 60, offset = 0 } = {}) {
+    const where = ['f.user_id = ?', 'f.deleted = 0']
+    const args = [userId]
+    if (kind === 'image') where.push('f.is_image = 1')
+    else if (kind === 'file') where.push('f.is_image = 0')
+    if (sessionId) {
+      where.push('f.id IN (SELECT file_id FROM app_file_refs WHERE user_id = ? AND session_id = ?)')
+      args.push(userId, String(sessionId))
+    }
+    const text = String(q ?? '').trim()
+    if (text) {
+      where.push("f.name LIKE ? ESCAPE '\\'")
+      args.push(`%${text.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`)
+    }
+    const clause = where.join(' AND ')
+    const total = this.#stmt(`SELECT COUNT(*) AS c FROM app_files f WHERE ${clause}`).get(...args)?.c ?? 0
+    const rows = this.#stmt(
+      `SELECT f.id, f.size, f.mime, f.name, f.is_image, f.remote_id, f.created_at
+       FROM app_files f WHERE ${clause}
+       ORDER BY f.created_at DESC, f.id DESC LIMIT ? OFFSET ?`
+    ).all(...args, Math.min(500, Math.max(1, limit)), Math.max(0, offset))
+    return { total, rows }
+  }
+
+  /** 附件 → 所属会话（id + 标题），用于附件页显示与「回到会话」 */
+  fileSessionRefs(userId, fileIds) {
+    const map = new Map()
+    const unique = [...new Set((fileIds ?? []).filter((id) => typeof id === 'string' && id))]
+    for (let i = 0; i < unique.length; i += 400) {
+      const chunk = unique.slice(i, i + 400)
+      const marks = chunk.map(() => '?').join(',')
+      const rows = this.#stmt(
+        `SELECT r.file_id AS file_id, s.id AS session_id, s.title AS title, s.source AS source
+         FROM app_file_refs r
+         LEFT JOIN sessions s ON s.user_id = r.user_id AND s.id = r.session_id
+         WHERE r.user_id = ? AND r.file_id IN (${marks})`
+      ).all(userId, ...chunk)
+      for (const row of rows) {
+        const list = map.get(row.file_id) ?? []
+        if (list.length < 8) list.push({ id: row.session_id, title: row.title || '', source: row.source || 'local' })
+        map.set(row.file_id, list)
+      }
+    }
+    return map
+  }
+
+  countFileRefs(userId) {
+    return this.#stmt('SELECT COUNT(*) AS c FROM app_file_refs WHERE user_id = ?').get(userId)?.c ?? 0
+  }
+
+  /** 旧数据没有引用索引：按会话正文重建一次（附件页第一次打开时调用） */
+  rebuildFileRefs(userId) {
+    const rows = this.#stmt(
+      'SELECT id, payload, encoding FROM sessions WHERE user_id = ? AND deleted = 0'
+    ).all(userId)
+    return this.#write(() => {
+      let files = 0
+      for (const row of rows) {
+        let payload = null
+        try {
+          payload = this.#decode(row)
+        } catch {
+          continue
+        }
+        const ids = collectFileIds(payload)
+        this.#replaceFileRefs(userId, row.id, ids)
+        files += ids.length
+      }
+      return { sessions: rows.length, refs: files }
+    })
+  }
+
+  /** 只重建索引、自己不开事务：调用方通常在 #write 事务里（不能嵌套 BEGIN） */
+  #replaceFileRefs(userId, sessionId, ids) {
+    try {
+      this.#stmt('DELETE FROM app_file_refs WHERE user_id = ? AND session_id = ?').run(userId, sessionId)
+      if (!ids.length) return
+      const add = this.#stmt('INSERT OR IGNORE INTO app_file_refs (user_id, session_id, file_id) VALUES (?, ?, ?)')
+      for (const fileId of ids.slice(0, config.files.maxRefs)) add.run(userId, sessionId, fileId)
+    } catch {
+      /* 附件索引失败不影响会话写入 */
+    }
+  }
+
+  /**
+   * 会话删除/恢复时联动附件。
+   * 附件可能被多个会话共享（内容寻址），所以只在「没有其它存活会话引用」时才进回收站；
+   * 恢复会话时把它引用的附件一并恢复。
+   */
+  #trashSessionFiles(userId, sessionId) {
+    try {
+      this.#stmt(
+        `UPDATE app_files SET deleted = 1, deleted_at = ?
+         WHERE user_id = ? AND deleted = 0
+           AND id IN (SELECT file_id FROM app_file_refs WHERE user_id = ? AND session_id = ?)
+           AND id NOT IN (
+             SELECT r.file_id FROM app_file_refs r
+             JOIN sessions s ON s.user_id = r.user_id AND s.id = r.session_id
+             WHERE r.user_id = ? AND s.deleted = 0
+           )`
+      ).run(now(), userId, userId, sessionId, userId)
+    } catch {
+      /* 联动失败不影响会话状态 */
+    }
+  }
+
+  #restoreSessionFiles(userId, sessionId) {
+    try {
+      this.#stmt(
+        `UPDATE app_files SET deleted = 0, deleted_at = 0
+         WHERE user_id = ? AND id IN (
+           SELECT file_id FROM app_file_refs WHERE user_id = ? AND session_id = ?
+         )`
+      ).run(userId, userId, sessionId)
+    } catch {
+      /* 同上 */
+    }
+  }
+
+  /** 永久删除会话的附件索引，并清掉已经没人引用的回收站附件记录 */
+  #purgeSessionFiles(userId, sessionId) {
+    try {
+      this.#stmt('DELETE FROM app_file_refs WHERE user_id = ? AND session_id = ?').run(userId, sessionId)
+      this.#stmt(
+        `DELETE FROM app_files
+         WHERE user_id = ? AND deleted = 1
+           AND id NOT IN (SELECT file_id FROM app_file_refs WHERE user_id = ?)`
+      ).run(userId, userId)
+    } catch {
+      /* 清理失败留到下次 */
+    }
+  }
+
+  /**
+   * 兜底对账：把「没有任何存活会话引用」的附件标记为删除。
+   * 每个用户每个进程只跑一次，放在打开附件页时调用，避免每次列表都全表扫描。
+   */
+  reconcileAttachments(userId, { graceMs = 86_400_000 } = {}) {
+    return this.#write(() => {
+      const at = now()
+      // 只对「有引用但引用都来自回收站会话」或「超过缓冲期的无引用文件」下手；
+      // 24h 内刚上传、还没发出去的附件不动。
+      return this.#stmt(
+        `UPDATE app_files SET deleted = 1, deleted_at = ?
+         WHERE user_id = ? AND deleted = 0
+           AND (created_at < ? OR id IN (SELECT file_id FROM app_file_refs WHERE user_id = ?))
+           AND id NOT IN (
+             SELECT r.file_id FROM app_file_refs r
+             JOIN sessions s ON s.user_id = r.user_id AND s.id = r.session_id
+             WHERE r.user_id = ? AND s.deleted = 0
+           )`
+      ).run(at, userId, at - Math.max(0, Number(graceMs) || 0), userId, userId).changes
+    })
+  }
+
   syncAppFileRefs(userId, sessionId, fileIds) {
     const remove = this.#stmt('DELETE FROM app_file_refs WHERE user_id = ? AND session_id = ?')
     const add = this.#stmt('INSERT OR IGNORE INTO app_file_refs (user_id, session_id, file_id) VALUES (?, ?, ?)')
@@ -734,7 +1086,7 @@ export class Store {
   }
 
   deleteAppFile(userId, id) {
-    return this.#stmt('UPDATE app_files SET deleted = 1 WHERE id = ? AND user_id = ?').run(id, userId).changes
+    return this.#stmt('UPDATE app_files SET deleted = 1, deleted_at = ? WHERE id = ? AND user_id = ?').run(now(), id, userId).changes
   }
 
   /* ------------------------------------------------------------ 令牌 */
@@ -1161,7 +1513,7 @@ export class Store {
   /** 账号列表（不带令牌），默认账号排最前 */
   listDsWebAccounts(userId) {
     return this.#stmt(
-      `SELECT id, user_id, label, account, is_default, last_sync_at,
+      `SELECT id, user_id, label, account, is_default, enabled, last_sync_at,
               auto_enabled, auto_interval_sec, auto_mode, auto_last_run,
               limited_until, limited_reason, created_at, updated_at
        FROM ds_web_accounts WHERE user_id = ?
@@ -1201,20 +1553,22 @@ export class Store {
     return id
   }
 
-  updateDsWebAccount(userId, id, { label, isDefault, account } = {}) {
+  updateDsWebAccount(userId, id, { label, isDefault, account, enabled } = {}) {
     const row = this.getDsWebAccount(userId, id)
     if (!row) return false
     this.#write(() => {
       if (isDefault) this.#stmt('UPDATE ds_web_accounts SET is_default = 0 WHERE user_id = ?').run(userId)
       const nextLabel = label === undefined ? row.label : String(label).slice(0, 60)
+      const nextEnabled = enabled === undefined ? Number(row.enabled ?? 1) : (enabled ? 1 : 0)
       this.#stmt(
         `UPDATE ds_web_accounts
-         SET label = ?, account = ?, is_default = ?, updated_at = ?
+         SET label = ?, account = ?, is_default = ?, enabled = ?, updated_at = ?
          WHERE user_id = ? AND id = ?`
       ).run(
         nextLabel,
         account === undefined ? row.account : String(account).slice(0, 120),
         isDefault ? 1 : row.is_default,
+        nextEnabled,
         now(), userId, id
       )
       if (label !== undefined) {
@@ -1294,7 +1648,7 @@ export class Store {
   listAutoDsWeb() {
     return this.#stmt(
       `SELECT id, user_id, token_enc, auto_enabled, auto_interval_sec, auto_mode, auto_last_run
-       FROM ds_web_accounts WHERE auto_enabled = 1 AND auto_interval_sec > 0`
+       FROM ds_web_accounts WHERE auto_enabled = 1 AND enabled = 1 AND auto_interval_sec > 0`
     ).all()
   }
 
@@ -1495,21 +1849,131 @@ export class Store {
     }
   }
 
-  /** 会话列表：默认只列未删除的；回收站传 trash=true */
-  listSessions(userId, { limit = 200, offset = 0, trash = false } = {}) {
+  /**
+   * 会话列表：默认只列未删除的；回收站传 trash=true。
+   * sources 传数组时按来源过滤（WebUI 的「本地 / API」= ['local','relay']，DS 账号不混入）。
+   */
+  listSessions(userId, { limit = 200, offset = 0, trash = false, sources = null } = {}) {
+    const picked = Array.isArray(sources) ? sources.filter(Boolean) : []
+    const srcSql = picked.length ? ` AND source IN (${picked.map(() => '?').join(',')})` : ''
     return this.#stmt(
-      `SELECT id, rev, updated_at, deleted, deleted_at, title, size, pinned
+      `SELECT id, rev, updated_at, deleted, deleted_at, title, size, pinned, source, origin
        FROM sessions
-       WHERE user_id = ? AND deleted = ? AND deleted_at ${trash ? '>' : '='} 0
+       WHERE user_id = ? AND deleted = ? AND deleted_at ${trash ? '>' : '='} 0${srcSql}
        ORDER BY updated_at DESC LIMIT ? OFFSET ?`
-    ).all(userId, trash ? 1 : 0, Math.min(50000, Math.max(1, limit)), Math.max(0, offset))
+    ).all(userId, trash ? 1 : 0, ...picked, Math.min(50000, Math.max(1, limit)), Math.max(0, offset))
   }
 
-  countSessions(userId, { trash = false } = {}) {
+  countSessions(userId, { trash = false, sources = null } = {}) {
+    const picked = Array.isArray(sources) ? sources.filter(Boolean) : []
+    const srcSql = picked.length ? ` AND source IN (${picked.map(() => '?').join(',')})` : ''
     return this.#stmt(
       `SELECT COUNT(*) AS n FROM sessions
-       WHERE user_id = ? AND deleted = ? AND deleted_at ${trash ? '>' : '='} 0`
-    ).get(userId, trash ? 1 : 0).n
+       WHERE user_id = ? AND deleted = ? AND deleted_at ${trash ? '>' : '='} 0${srcSql}`
+    ).get(userId, trash ? 1 : 0, ...picked).n
+  }
+
+  /* ---------------- 客户端 v3：分源会话 / 任务 / 缓存 ---------------- */
+
+  /**
+   * 按数据源列会话（local / relay / ds:<accountId>）。
+   * 「本地」这一类包含 local 与 relay 两种落库来源 —— API 对话也存本地库，
+   * 对使用者而言它们属于同一类记录；DS 账号各自独立，绝不混入。
+   */
+  listSessionsBySource(userId, { source = 'local', q = '', limit = 60, offset = 0 } = {}) {
+    const picked = source === 'local' ? ['local', 'relay'] : [source]
+    const where = ['user_id = ?', 'deleted = 0', 'deleted_at = 0', `source IN (${picked.map(() => '?').join(',')})`]
+    const args = [userId, ...picked]
+    const text = String(q || '').trim()
+    if (text) {
+      where.push("title LIKE ? ESCAPE '\\'")
+      args.push('%' + text.replace(/[\\%_]/g, (ch) => '\\' + ch) + '%')
+    }
+    const clause = where.join(' AND ')
+    const total = this.#stmt(`SELECT COUNT(*) AS n FROM sessions WHERE ${clause}`).get(...args).n
+    const rows = this.#stmt(
+      `SELECT id, rev, updated_at, title, size, pinned, source, origin, link_source, link_remote_id
+       FROM sessions WHERE ${clause}
+       ORDER BY pinned DESC, updated_at DESC LIMIT ? OFFSET ?`
+    ).all(...args, Math.min(50000, Math.max(1, limit)), Math.max(0, offset))
+    return { total, rows }
+  }
+
+  countSessionsBySource(userId, source) {
+    const picked = source === 'local' ? ['local', 'relay'] : [source]
+    return this.#stmt(
+      `SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND deleted = 0 AND deleted_at = 0 AND source IN (${picked.map(() => '?').join(',')})`
+    ).get(userId, ...picked).n
+  }
+
+  /** 改会话归属源（迁移/导入/拉取用） */
+  setSessionSource(userId, id, source, { origin = '', linkSource = '', linkRemoteId = '' } = {}) {
+    return this.#stmt(
+      `UPDATE sessions SET
+         source = ?,
+         origin = CASE WHEN ? = '' THEN origin ELSE ? END,
+         link_source = CASE WHEN ? = '' THEN link_source ELSE ? END,
+         link_remote_id = CASE WHEN ? = '' THEN link_remote_id ELSE ? END
+       WHERE user_id = ? AND id = ?`
+    ).run(source, origin, origin, linkSource, linkSource, linkRemoteId, linkRemoteId, userId, id).changes
+  }
+
+  /** DS 网页账号行（含 enabled） */
+  listDsWebAccountRows(userId) {
+    return this.#stmt('SELECT * FROM ds_web_accounts WHERE user_id = ? ORDER BY is_default DESC, created_at ASC').all(userId)
+  }
+
+  setDsWebAccountEnabled(userId, id, enabled) {
+    return this.#stmt('UPDATE ds_web_accounts SET enabled = ?, updated_at = ? WHERE user_id = ? AND id = ?')
+      .run(enabled ? 1 : 0, now(), userId, id).changes
+  }
+
+  /* ---------------- 客户端 v3：通用任务 ---------------- */
+
+  saveClientJob(job) {
+    this.#stmt(
+      `INSERT INTO client_jobs (id, user_id, kind, status, payload, plan, progress, prompts, result, events, created_at, updated_at, finished_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         status = excluded.status, plan = excluded.plan, progress = excluded.progress,
+         prompts = excluded.prompts, result = excluded.result, events = excluded.events,
+         updated_at = excluded.updated_at, finished_at = excluded.finished_at`
+    ).run(
+      String(job.id), String(job.user_id), String(job.kind), String(job.status),
+      String(job.payload ?? '{}'), String(job.plan ?? ''), String(job.progress ?? '{}'),
+      String(job.prompts ?? '[]'), String(job.result ?? ''), String(job.events ?? '[]'),
+      Number(job.created_at) || now(), now(), Number(job.finished_at) || 0
+    )
+  }
+
+  getClientJob(id) {
+    return this.#stmt('SELECT * FROM client_jobs WHERE id = ?').get(String(id)) ?? null
+  }
+
+  listClientJobs(userId, limit = 20) {
+    return this.#stmt('SELECT * FROM client_jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT ?')
+      .all(userId, Math.min(200, Math.max(1, limit)))
+  }
+
+  getClientCache(key) {
+    return this.#stmt('SELECT * FROM client_cache WHERE key = ?').get(String(key)) ?? null
+  }
+
+  setClientCache(key, value, at = now()) {
+    this.#stmt(
+      'INSERT INTO client_cache (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+    ).run(String(key), String(value), Number(at) || now())
+  }
+
+  /**
+   * 带正文的会话列表（附件补齐/统计用）。
+   * listSessions 只查索引列，拿不到 payload；这里按需取全列，调用方自己解码。
+   */
+  listSessionRowsWithPayload(userId, { limit = 50000 } = {}) {
+    return this.#stmt(
+      `SELECT * FROM sessions WHERE user_id = ? AND deleted = 0
+       ORDER BY updated_at DESC LIMIT ?`
+    ).all(userId, Math.min(50000, Math.max(1, limit)))
   }
 
   /**
@@ -1538,6 +2002,52 @@ export class Store {
   }
 
   /** 回收站恢复：清标记、payload 原样保留，rev 递增并广播 */
+  /** 只改标题（DS 会话可能还没缓存正文，不能走 renameSession） */
+  setSessionTitleRaw(userId, id, title) {
+    const row = this.getSession(userId, id)
+    if (!row) return false
+    const nextTitle = String(title ?? '').trim().slice(0, 255)
+    if (!nextTitle) return false
+    const nextRev = (row.rev || 0) + 1
+    const at = now()
+    this.#stmt('UPDATE sessions SET title = ?, rev = ?, updated_at = ? WHERE user_id = ? AND id = ?')
+      .run(nextTitle, nextRev, at, userId, id)
+    this.#stmt('INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 0, ?)')
+      .run(userId, id, nextRev, at, at)
+    this.#emitChange({ userId, sessionId: id, rev: nextRev, updatedAt: at, deleted: false, origin: '' })
+    return true
+  }
+
+  setSessionPinned(userId, id, pinned) {
+    const row = this.getSession(userId, id)
+    if (!row) return false
+    const nextRev = (row.rev || 0) + 1
+    const at = now()
+    this.#stmt('UPDATE sessions SET pinned = ?, rev = ?, updated_at = ? WHERE user_id = ? AND id = ?')
+      .run(pinned ? 1 : 0, nextRev, at, userId, id)
+    this.#stmt('INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 0, ?)')
+      .run(userId, id, nextRev, at, at)
+    this.#emitChange({ userId, sessionId: id, rev: nextRev, updatedAt: at, deleted: false, origin: '' })
+    return true
+  }
+
+  markSessionDeleted(userId, id) {
+    const row = this.getSession(userId, id)
+    if (!row) return false
+    const nextRev = (row.rev || 0) + 1
+    const at = now()
+    this.#write(() => {
+      this.#stmt('UPDATE sessions SET deleted = 1, deleted_at = ?, rev = ?, updated_at = ? WHERE user_id = ? AND id = ?')
+        .run(at, nextRev, at, userId, id)
+      this.#stmt('INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 1, ?)')
+        .run(userId, id, nextRev, at, at)
+      // 附件随会话进回收站：只标记没有其它存活会话引用的附件
+      this.#trashSessionFiles(userId, id)
+    })
+    this.#emitChange({ userId, sessionId: id, rev: nextRev, updatedAt: at, deleted: true, origin: '' })
+    return true
+  }
+
   restoreSession(userId, id) {
     return this.#write(() => {
       const current = this.getSession(userId, id)
@@ -1554,6 +2064,8 @@ export class Store {
       this.#stmt(
         'INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 0, ?)'
       ).run(userId, id, rev, at, at)
+      // 恢复会话时把一起进回收站的附件也恢复
+      this.#restoreSessionFiles(userId, id)
       return { ok: true, rev }
     })
   }
@@ -1575,7 +2087,10 @@ export class Store {
       }
       // 只清非墓碑流水；deleted=1 的墓碑留给还没同步到删除信号的设备。
       this.#stmt('DELETE FROM changes WHERE user_id = ? AND session_id = ? AND deleted = 0').run(userId, id)
-      return this.#stmt('DELETE FROM sessions WHERE user_id = ? AND id = ?').run(userId, id).changes > 0
+      const removed = this.#stmt('DELETE FROM sessions WHERE user_id = ? AND id = ?').run(userId, id).changes > 0
+      // 彻底删除会话时同步清掉附件索引；已进回收站的附件在这里一并清理
+      this.#purgeSessionFiles(userId, id)
+      return removed
     })
   }
 
@@ -1716,11 +2231,16 @@ export class Store {
     ).all(userId)
   }
 
-  purgeTrash(userId) {
+  purgeTrash(userId, { sources = null } = {}) {
     return this.#write(() => {
-      const rows = this.#stmt('SELECT id FROM sessions WHERE user_id = ? AND deleted = 1 AND deleted_at > 0').all(userId)
+      const picked = Array.isArray(sources) ? sources.filter(Boolean) : []
+      const srcSql = picked.length ? ` AND source IN (${picked.map(() => '?').join(',')})` : ''
+      const rows = this.#stmt(
+        `SELECT id FROM sessions WHERE user_id = ? AND deleted = 1 AND deleted_at > 0${srcSql}`
+      ).all(userId, ...picked)
       for (const row of rows) {
         this.#stmt('DELETE FROM sessions WHERE user_id = ? AND id = ?').run(userId, row.id)
+        this.#purgeSessionFiles(userId, row.id)
         // 不删 changes：客户端靠已有的 deleted=1 墓碑同步本地删除
       }
       return rows.length
@@ -1736,6 +2256,7 @@ export class Store {
     this.#write(() => {
       for (const row of rows) {
         this.#stmt('DELETE FROM sessions WHERE user_id = ? AND id = ?').run(row.user_id, row.id)
+        this.#purgeSessionFiles(row.user_id, row.id)
         // 保留 deleted=1 墓碑；否则超过保留期后，很旧的离线设备可能把会话重新推回服务端。
         this.#stmt('DELETE FROM changes WHERE user_id = ? AND session_id = ? AND deleted = 0').run(row.user_id, row.id)
       }
@@ -1788,6 +2309,8 @@ export class Store {
       this.#stmt(
         'INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 1, ?)'
       ).run(userId, id, rev, at, now())
+      // 客户端推来的删除同样让附件进回收站
+      this.#trashSessionFiles(userId, id)
       return { conflict: false, rev, updatedAt: at, deleted: true }
     }
     const encoded = this.#encode(payload)
@@ -1803,6 +2326,10 @@ export class Store {
     this.#stmt(
       'INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 0, ?)'
     ).run(userId, id, rev, at, now())
+    // 维护「附件 → 会话」索引，附件页按会话标题搜索/回跳要用
+    this.#replaceFileRefs(userId, id, collectFileIds(payload))
+    // 会话重新存活时，把随它进回收站的附件恢复出来
+    this.#restoreSessionFiles(userId, id)
     return { conflict: false, rev, updatedAt: at }
   }
 
@@ -1837,6 +2364,8 @@ export class Store {
    * origin = 发起这次写入的 token id，用于让 SSE 跳过「发送方自己」。
    */
   upsertSessionFromServer(userId, id, payload, origin = '') {
+    // 空 id 会写出一条在列表里看得到、却没法打开/删除的幽灵会话（路由匹配不到空 id）
+    if (typeof id !== 'string' || !id.trim()) return { rev: 0, updatedAt: 0, skipped: true }
     return this.#write(() => {
       const current = this.getSession(userId, id)
       const rev = (current?.rev ?? 0) + 1
@@ -1859,6 +2388,9 @@ export class Store {
       this.#stmt(
         'INSERT INTO changes (user_id, session_id, rev, updated_at, deleted, at) VALUES (?, ?, ?, ?, 0, ?)'
       ).run(userId, id, rev, updatedAt, wroteAt)
+      // 维护「附件 → 会话」索引（拉取/导入的附件会在附件页展示）
+      this.#replaceFileRefs(userId, id, collectFileIds(payload))
+      this.#restoreSessionFiles(userId, id)
       // 事务已提交（#write 包裹），可以安全推送：其他设备据此增量拉取
       this.#emitChange({ userId, sessionId: id, rev, updatedAt, deleted: false, origin })
       return { rev, updatedAt }

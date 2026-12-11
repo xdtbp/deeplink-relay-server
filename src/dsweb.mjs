@@ -20,8 +20,10 @@ const normalizeTime = (value) => {
     const parsed = Date.parse(String(value ?? ''))
     return Number.isFinite(parsed) ? parsed : 0
   }
-  // 官方 API 用秒，导出包用 ISO 字符串；小于 1e12 视为秒
-  return n < 1e12 ? n * 1000 : n
+  // 官方 API 用秒，导出包用 ISO 字符串；小于 1e12 视为秒。
+  // 官方秒值常带小数（1796889307.3479），乘 1000 会得到浮点时间戳；
+  // 严格类型的客户端按 Long 解析会整条会话失败（空白页），这里统一取整。
+  return Math.round(n < 1e12 ? n * 1000 : n)
 }
 
 const QUOTA_RE = /(限额|上限|额度|次数|频率|过于频繁|稍后再试|rate.?limit|too many|quota|exceeded|server is busy|usage limit|limit reached|insufficient)/i
@@ -83,8 +85,8 @@ const call = async (token, path, { timeoutMs = config.dsweb.timeoutMs } = {}) =>
 }
 
 /** 会话列表一页；cursor 传上一页最后一条的 updated_at 原始值 */
-export const listRemoteSessions = async (token, cursor = '') => {
-  const base = '/api/v0/chat_session/fetch_page?lte_cursor.pinned=false'
+export const listRemoteSessions = async (token, cursor = '', { pinned = false } = {}) => {
+  const base = `/api/v0/chat_session/fetch_page?lte_cursor.pinned=${pinned ? 'true' : 'false'}`
   const path = cursor ? `${base}&lte_cursor.updated_at=${encodeURIComponent(cursor)}` : base
   const data = await call(token, path)
   const items = Array.isArray(data.chat_sessions) ? data.chat_sessions : []
@@ -102,6 +104,35 @@ export const listRemoteSessions = async (token, cursor = '') => {
   }
 }
 
+/**
+ * 官方全部会话（含置顶）。置顶会话在官方接口里是单独一页（`pinned=true`），
+ * 老版本只翻了 `pinned=false`，所以「在网页上置顶的会话」在列表里根本取不到。
+ * 这里先取置顶桶，再取普通桶，按置顶优先 + 更新时间倒序返回。
+ */
+export const listAllRemoteSessions = async (token, { maxPages = 200, paceMs = 0 } = {}) => {
+  const out = []
+  const seen = new Set()
+  const collect = async (pinned) => {
+    let cursor = ''
+    for (let page = 0; page < Math.max(1, maxPages); page += 1) {
+      const listed = await listRemoteSessions(token, cursor, { pinned })
+      for (const item of listed.sessions) {
+        if (seen.has(item.id)) continue
+        seen.add(item.id)
+        out.push(item)
+      }
+      if (!listed.hasMore || !listed.cursor || listed.cursor === cursor) break
+      cursor = String(listed.cursor)
+      // 翻页之间留一点间隔，避免一次性打满官方接口被 429
+      if (paceMs > 0) await new Promise((resolve) => setTimeout(resolve, paceMs))
+    }
+  }
+  await collect(true)
+  await collect(false)
+  out.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (Number(b.updatedAt) - Number(a.updatedAt)))
+  return out
+}
+
 /** 官方字段有时是字符串、有时是对象/数组，统一转成可读文本 */
 const asText = (value, max = 300) => {
   if (value == null) return ''
@@ -114,6 +145,25 @@ const asText = (value, max = 300) => {
     }
   }
   return ''
+}
+
+/** 官方文件名可能是 percent-encoding / UTF-8 被当 latin1 读出来的乱码，统一还原 */
+const fixFileName = (value) => {
+  const text = asText(value, 200)
+  if (!text) return ''
+  if (/%[0-9A-Fa-f]{2}/.test(text)) {
+    try {
+      const decoded = decodeURIComponent(text)
+      if (decoded && decoded !== text) return decoded
+    } catch { /* 不是合法编码 */ }
+  }
+  if (/[\u00c0-\u00ff]{2,}/.test(text)) {
+    try {
+      const decoded = Buffer.from(text, 'latin1').toString('utf8')
+      if (decoded && !decoded.includes('\uFFFD') && /[\u4e00-\u9fa5]/.test(decoded)) return decoded
+    } catch { /* 保持原样 */ }
+  }
+  return text
 }
 
 const fileIdOf = (entry) => {
@@ -157,11 +207,19 @@ const freshFileEntry = async (token, fileId, fallback) => {
 /**
  * 下载一个官方附件，返回 { data, name, mime }。
  * 图片只能用 ty=p（ty=r 会 400），其它文件反过来——所以两种都试一遍。
+ *
+ * 官网文件服务会偶发 429/5xx/连接重置；这里按「类型 × 重试」两层循环：
+ *   - 429/5xx/网络错误：退避后重试（最多 3 次，尊重 Retry-After）；
+ *   - 400/401/403/404：这一种 ty 拿不到，直接换另一种类型。
+ * 上层（archiveRemoteFiles）把最终失败记成 archived=false，补齐任务会再次尝试。
  */
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
 export const downloadRemoteFile = async (token, fileId, { isImage = false, name = '', entry = null } = {}) => {
   if (!fileId) throw failure('附件缺少 id', 0, 'file')
   const fresh = await freshFileEntry(token, fileId, entry && entry.signed_path ? entry : null)
   const order = isImage ? ['p', 'r'] : ['r', 'p']
+  const ATTEMPTS = 3
   let last = ''
   for (const type of order) {
     const url = remoteFileUrl(fresh, type)
@@ -169,24 +227,32 @@ export const downloadRemoteFile = async (token, fileId, { isImage = false, name 
       last = '没有可用的签名地址'
       continue
     }
-    try {
-      const res = await fetch(url, { headers: FILE_HEADERS, signal: AbortSignal.timeout(config.dsweb.timeoutMs) })
-      if (!res.ok) {
+    for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
+      try {
+        const res = await fetch(url, { headers: FILE_HEADERS, signal: AbortSignal.timeout(config.dsweb.timeoutMs) })
+        if (res.ok) {
+          const data = Buffer.from(await res.arrayBuffer())
+          if (!data.length) {
+            last = '文件内容为空'
+            break
+          }
+          return {
+            data,
+            name: fixFileName(fresh?.file_name ?? name ?? 'attachment'),
+            mime: String(fresh?.mime_type ?? res.headers.get('content-type') ?? ''),
+          }
+        }
         last = `HTTP ${res.status}`
-        continue
+        // 4xx（429 除外）说明这种 ty / 签名就是取不到，换下一种类型
+        if (res.status !== 429 && res.status < 500) break
+        if (attempt < ATTEMPTS - 1) {
+          const retryAfter = Number(res.headers.get('retry-after') ?? 0)
+          await sleepMs(retryAfter > 0 ? Math.min(retryAfter * 1000, 8000) : 600 * (attempt + 1))
+        }
+      } catch (error) {
+        last = error?.message ?? String(error)
+        if (attempt < ATTEMPTS - 1) await sleepMs(600 * (attempt + 1))
       }
-      const data = Buffer.from(await res.arrayBuffer())
-      if (!data.length) {
-        last = '文件内容为空'
-        continue
-      }
-      return {
-        data,
-        name: String(fresh?.file_name ?? name ?? 'attachment'),
-        mime: String(fresh?.mime_type ?? res.headers.get('content-type') ?? ''),
-      }
-    } catch (error) {
-      last = error?.message ?? String(error)
     }
   }
   throw failure(`附件下载失败：${last || '未知错误'}`, 0, 'file')
@@ -227,7 +293,7 @@ export const conversationToPayload = (detail) => {
             remoteId: id,
             id,
             kind: entry?.is_image ? 'image' : 'file',
-            name: String(entry?.file_name ?? '附件').slice(0, 160),
+            name: fixFileName(entry?.file_name ?? '附件').slice(0, 160),
             mime: String(entry?.mime_type ?? ''),
             size: Number(entry?.file_size ?? 0) || 0,
             width: Number(entry?.width ?? 0) || 0,
@@ -368,19 +434,80 @@ const mergeKey = (message) => {
   return `${message?.role === 'user' ? 'u' : 'a'}|${at}|${text}`
 }
 
+/* ------------------------------------------------------------ 附件合并 */
+
+const fileArchived = (file) => file?.archived === true || String(file?.id ?? '').startsWith('file_')
+
+/** 附件身份：优先官方 id，其次本地归档 id，最后用 文件名+大小 */
+const fileKey = (file) => {
+  const remote = String(file?.remoteId ?? '').trim()
+  if (remote) return `r:${remote}`
+  const id = String(file?.id ?? '').trim()
+  if (id.startsWith('file_')) return `l:${id}`
+  return `n:${String(file?.name ?? '')}|${Number(file?.size) || 0}`
+}
+
+/**
+ * 合并两份附件列表：同一份附件优先保留「已归档」的那条（本地 id 可被 WebUI 直接取图），
+ * 未归档的再用另一端的元数据补全字段。
+ */
+export const mergeFileLists = (a = [], b = []) => {
+  const out = []
+  const at = new Map()
+  const add = (file) => {
+    if (!file || typeof file !== 'object') return
+    const key = fileKey(file)
+    const prev = at.get(key)
+    if (!prev) {
+      at.set(key, file)
+      out.push(file)
+      return
+    }
+    const winner = fileArchived(file) && !fileArchived(prev) ? file : prev
+    const merged = { ...prev, ...winner }
+    // 两端都已归档：保留本地已有 id，避免每次合并都换 id 让客户端重复下载
+    if (fileArchived(prev) && fileArchived(file)) {
+      merged.id = String(prev.id ?? '').startsWith('file_') ? prev.id : file.id
+      merged.archived = true
+    }
+    if (!merged.remoteId) merged.remoteId = prev.remoteId || file.remoteId || ''
+    if (!merged.name) merged.name = prev.name || file.name || ''
+    if (!merged.size) merged.size = Number(prev.size || file.size) || 0
+    if (!merged.mime) merged.mime = prev.mime || file.mime || ''
+    if (!merged.kind) merged.kind = prev.kind || file.kind || ''
+    const pos = out.indexOf(prev)
+    if (pos >= 0) out[pos] = merged
+    at.set(key, merged)
+  }
+  for (const file of Array.isArray(a) ? a : []) add(file)
+  for (const file of Array.isArray(b) ? b : []) add(file)
+  return out
+}
+
 /**
  * 合并本地与官方副本：
  *   - 按 createdAt 从旧到新排序；
- *   - 同一时刻、同样的文字视为同一条消息（本地优先，保留已有附件归档 id）；
+ *   - 同一时刻、同样的文字视为同一条消息（本地优先，附件按「已归档优先」合并，
+ *     这样「补齐附件」把远端新归档的 id 写回本地消息，WebUI 立刻能取图）；
  *   - 重新编号并串成线性链，保证 UI 与客户端都能正常渲染。
  */
 export const mergePayloads = (local, remote) => {
   const merged = []
-  const seen = new Set()
+  const byKey = new Map()
   for (const message of [...(local?.messages ?? []), ...(remote?.messages ?? [])]) {
+    if (!message || typeof message !== 'object') continue
     const key = mergeKey(message)
-    if (seen.has(key)) continue
-    seen.add(key)
+    const prev = byKey.get(key)
+    if (prev) {
+      // 同一条消息：补全文本 / 思考 / blocks，附件按归档优先合并
+      if (!String(prev.content ?? '') && String(message.content ?? '')) prev.content = message.content
+      if (!prev.thinking && message.thinking) prev.thinking = message.thinking
+      if (!(prev.blocks ?? []).length && (message.blocks ?? []).length) prev.blocks = message.blocks
+      const files = mergeFileLists(prev.files ?? [], message.files ?? [])
+      if (files.length) prev.files = files
+      continue
+    }
+    byKey.set(key, message)
     merged.push(message)
   }
   merged.sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0))

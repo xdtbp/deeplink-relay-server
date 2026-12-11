@@ -39,11 +39,13 @@ import { readIdentitySettings, writeIdentitySettings, resolveIdentity, resolvePu
 import { handleSyncExport } from './export.mjs'
 import { handleDeepSeekExport } from './export-deepseek.mjs'
 import { handleDsWeb } from './dsweb-routes.mjs'
+import { handleClientApi } from './client-api.mjs'
 import { repairSessions } from './session-repair.mjs'
 import { readDshRefresh, writeDshRefresh } from './dsh-balance.mjs'
 import { readUpstreamRefresh, writeUpstreamRefresh, checkUpstreamBalance, refreshAllUpstreams } from './upstream-balance.mjs'
 import { chatModelList, canonicalModel, modelsOfBlock } from './upstream-model.mjs'
-import { PRESETS, SPEEDS, resolveOptions, detectFfmpeg, scanCandidates, startCompress, compressJob, cancelCompress, listAttachmentBackups } from './blob-compress.mjs'
+import { PRESETS, SPEEDS, CPU_COUNT, resolveOptions, detectFfmpeg, scanCandidates, startCompress, compressJob, cancelCompress, listAttachmentBackups } from './blob-compress.mjs'
+import { detectImageLib } from './image-codec.mjs'
 import {
   startLogin,
   completeLogin,
@@ -66,6 +68,9 @@ import {
 } from './capabilities.mjs'
 
 const PROXY_PREFIX = '/api/v1/proxy'
+
+// 每个用户每个进程只做一次附件对账，避免每次打开附件页都全表扫描
+const attachmentReconciled = new Set()
 
 /** 导入任务进度表：jobId → 状态；完成后保留 10 分钟供前端取结果 */
 const importJobs = new Map()
@@ -320,7 +325,14 @@ const adminSessionRoutes = async (req, res, url, ctx, auth) => {
   if (url.pathname === base && req.method === 'GET') {
     const trash = url.searchParams.get('trash') === '1'
     const limit = Math.min(50000, Math.max(1, Number(url.searchParams.get('limit') ?? 5000) || 5000))
-    const rows = store.listSessions(user.id, { limit, trash })
+    // 「本地 / API」是同一类记录（API 对话也存在本地库里）；DS 账号各自独立，走客户端接口
+    const sourceParam = String(url.searchParams.get('source') || 'local')
+    const sources = sourceParam === 'all'
+      ? null
+      : sourceParam === 'local'
+        ? ['local', 'relay']
+        : [sourceParam]
+    const rows = store.listSessions(user.id, { limit, trash, sources })
     json(req, res, 200, {
       chats: rows.map((row) => ({
         id: row.id,
@@ -331,8 +343,11 @@ const adminSessionRoutes = async (req, res, url, ctx, auth) => {
         size: row.size,
         deleted: Boolean(row.deleted),
         pinned: Boolean(row.pinned),
+        source: row.source || 'local',
+        sourceTag: row.source === 'relay' ? 'API' : '本地',
       })),
-      total: store.countSessions(user.id, { trash }),
+      total: store.countSessions(user.id, { trash, sources }),
+      source: sourceParam,
       retentionDays: readRetention(store),
     })
     return
@@ -375,7 +390,12 @@ const adminSessionRoutes = async (req, res, url, ctx, auth) => {
       fail(req, res, 403, 'forbidden', '需要管理员权限')
       return
     }
-    const count = store.purgeTrash(user.id)
+    const sourceParam = String(url.searchParams.get('source') || 'local')
+    const trashSources = sourceParam === 'all' ? null : sourceParam === 'local' ? ['local', 'relay'] : [sourceParam]
+    const count = store.purgeTrash(user.id, { sources: trashSources })
+    if (count > 0) {
+      try { ctx.files.pruneOrphanBlobs() } catch { /* 清不掉的下次再清 */ }
+    }
     store.audit(user.id, 'chat.trash_empty', String(count), '', clientIp(req))
     json(req, res, 200, { ok: true, count })
     return
@@ -2182,6 +2202,79 @@ const fileRoutes = async (req, res, url, ctx, auth) => {
   }
 
   /**
+   * 附件搜索：范围只限本地归档（DS 账号的远端附件不参与，也不在本机存储）。
+   * 只按文件名匹配，可选 kind=image/file、sessionId 限定某个会话。
+   */
+  if (url.pathname === `${base}/search` && req.method === 'GET') {
+    const q = String(url.searchParams.get('q') ?? '').trim().slice(0, 120)
+    const kindParam = String(url.searchParams.get('kind') ?? '')
+    const kind = kindParam === 'image' || kindParam === 'file' ? kindParam : ''
+    const sessionId = String(url.searchParams.get('sessionId') ?? '').trim().slice(0, 120)
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 60))
+    const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
+    const { total, rows } = ctx.store.searchLocalFiles(auth.user.id, { q, kind, sessionId, limit, offset })
+    const refs = ctx.store.fileSessionRefs(auth.user.id, rows.map((row) => row.id))
+    const files = rows.map((row) => {
+      const ticket = archive.sign(auth.user.id, row.id, 'i')
+      return {
+        id: row.id,
+        name: row.name || '',
+        mime: row.mime || '',
+        size: Number(row.size) || 0,
+        isImage: Boolean(row.is_image),
+        createdAt: Number(row.created_at) || 0,
+        sessions: refs.get(row.id) || [],
+        url: `/api/v1/files/content?file_id=${encodeURIComponent(row.id)}&p=${ticket.p}&t=${ticket.t}&ty=${ticket.ty}`,
+      }
+    })
+    json(req, res, 200, { scope: 'local', total, limit, offset, q, kind, sessionId, files })
+    return
+  }
+
+  /**
+   * 附件页（会话管理 → 附件）：列出所有附件，支持按文件名 / 会话标题搜索。
+   * 每页返回缩略图直链（短期票据），前端不用逐个再换 URL。
+   */
+  if (url.pathname === `${base}/attachments` && req.method === 'GET') {
+    const q = String(url.searchParams.get('q') ?? '').trim().slice(0, 120)
+    const kindParam = String(url.searchParams.get('kind') ?? '')
+    const kind = kindParam === 'image' || kindParam === 'file' ? kindParam : ''
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 60))
+    const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
+    // 附件页第一次打开：先按存活会话正文重建引用索引，再对账历史遗留附件。
+    // 顺序不能反：老库的 app_file_refs 可能为空/不全，先对账会把存活会话的附件误删。
+    try {
+      if (!attachmentReconciled.has(auth.user.id)) {
+        attachmentReconciled.add(auth.user.id)
+        if (ctx.store.countSessions(auth.user.id) > 0) ctx.store.rebuildFileRefs(auth.user.id)
+        ctx.store.reconcileAttachments(auth.user.id)
+      }
+    } catch {
+      /* 索引重建失败不阻塞列表 */
+    }
+    const { total, rows } = ctx.store.searchAppFiles(auth.user.id, { q, kind, limit, offset })
+    const refs = ctx.store.fileSessionRefs(auth.user.id, rows.map((row) => row.id))
+    const files = rows.map((row) => {
+      const ticket = archive.sign(auth.user.id, row.id, 'i')
+      const base = `/api/v1/files/content?file_id=${encodeURIComponent(row.id)}&p=${ticket.p}&t=${ticket.t}&ty=${ticket.ty}`
+      return {
+        id: row.id,
+        name: row.name || '',
+        mime: row.mime || '',
+        size: Number(row.size) || 0,
+        isImage: Boolean(row.is_image),
+        remoteId: row.remote_id || '',
+        createdAt: Number(row.created_at) || 0,
+        sessions: refs.get(row.id) || [],
+        url: base,
+        thumbUrl: row.is_image ? `${base}&thumb=1&w=360` : '',
+      }
+    })
+    json(req, res, 200, { total, limit, offset, q, kind, files })
+    return
+  }
+
+  /**
    * 批量签票据：一次最多 500 个 id，避免「一个文件一次 /url」的往返。
    * 找不到 / 不属于当前用户的 id 会带 archived:false，客户端不必猜测。
    */
@@ -2251,6 +2344,20 @@ const fileRoutes = async (req, res, url, ctx, auth) => {
       fail(req, res, 403, 'file_token_invalid', '票据无效或已过期')
       return
     }
+    // 缩略图：附件页只拉小图，避免一次加载几十张原图拖慢滚动
+    if (url.searchParams.get('thumb') === '1' && row.is_image) {
+      const thumb = await archive.thumbnail(row, Number(url.searchParams.get('w')) || 360)
+      if (thumb) {
+        res.writeHead(200, {
+          'Content-Type': thumb.mime,
+          'Content-Length': String(thumb.data.length),
+          'Cache-Control': 'private, max-age=86400',
+          'X-Content-Type-Options': 'nosniff',
+        })
+        res.end(thumb.data)
+        return
+      }
+    }
     const content = await archive.content(row, ticket.ty)
     if (!content) {
       fail(req, res, 404, 'file_access_denied', '文件不存在')
@@ -2282,17 +2389,31 @@ const fileRoutes = async (req, res, url, ctx, auth) => {
       minBytes: url.searchParams.get('minBytes'),
     })
     const ff = detectFfmpeg()
+    const lib = detectImageLib()
     const scan = scanCandidates(ctx, options)
     json(req, res, 200, {
       options,
+      // ffmpeg 保留给老前端；codec 是新的统一能力描述（优先内置 sharp）
       ffmpeg: ff,
+      codec: {
+        available: lib.available || ff.available,
+        engine: lib.available ? 'sharp' : ff.available ? 'ffmpeg' : '',
+        version: lib.available ? lib.version : ff.version,
+        library: lib,
+        note: lib.available
+          ? '内置 sharp，随程序分发，无需安装 ffmpeg'
+          : ff.available
+            ? '使用外部 ffmpeg（sharp 未安装）'
+            : '没有可用的图片编码器：源码版请先安装依赖（内置 sharp），或安装 ffmpeg',
+      },
       presets: Object.values(PRESETS).map((item) => ({
         key: item.key, label: item.label, desc: item.desc,
         maxDim: item.maxDim, quality: item.quality, format: item.format, minBytes: item.minBytes,
       })),
       speeds: Object.values(SPEEDS).map((item) => ({
-        key: item.key, label: item.label, concurrency: item.concurrency,
+        key: item.key, label: item.label, concurrency: item.concurrency, cores: item.cores,
       })),
+      cpuCount: CPU_COUNT,
       stats: scan.stats,
       estimate: scan.estimate,
       backups: listAttachmentBackups(),
@@ -2622,7 +2743,7 @@ export const createRouter = (ctx) => async (req, res, url) => {
       )
       json(req, res, 200, {
         object: 'list',
-        data: names.map((id) => ({
+        data: names.filter((id) => !/^ds-chat$/i.test(String(id))).map((id) => ({
           id,
           object: 'model',
           owned_by: id === '默认' ? 'relay' : 'upstream',
@@ -2672,6 +2793,20 @@ export const createRouter = (ctx) => async (req, res, url) => {
     if (!auth) return
     if (!takeApiBudget(req, res, ctx, auth)) return
     await backupRoutes(req, res, url, ctx, auth)
+    return
+  }
+
+  // 客户端接口 v3（App 专用 facade）：`/api/v1/client/*`；头像图片走签名无关的公开缓存接口。
+  if (url.pathname === '/api/v1/client/avatar') {
+    await handleClientApi(req, res, url, ctx, null)
+    return
+  }
+
+  if (url.pathname.startsWith('/api/v1/client/')) {
+    const auth = requireAuth(req, res, store)
+    if (!auth) return
+    if (!takeApiBudget(req, res, ctx, auth)) return
+    await handleClientApi(req, res, url, ctx, auth)
     return
   }
 

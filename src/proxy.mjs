@@ -358,6 +358,51 @@ const resolveRoutedUpstream = (store, auth, capability, wantedModel = '', { allo
 /** DS 独立路线是否真的可用（有启用的账号才能提供 DeepSeek-Chat） */
 export const dsLaneEnabled = (store, userId) => dsLaneCandidates(store, userId).length > 0
 
+/**
+ * 客户端 /client/chat 的候选上游：按聊天列顺序给出可依次尝试的 { row, dsh, model }。
+ * 与代理层共用同一套路由规则（模型匹配、DSH 账号、第三方协议），
+ * 但排除 DS 网页账号——客户端里的 DS 账号是独立 source，不走 API 源。
+ */
+export const clientChatCandidates = (store, auth, wantedModel = '') => {
+  const userId = auth?.user?.id
+  const result = { candidates: [], strictMiss: '' }
+  if (!userId) return result
+  const list = result.candidates
+  const seen = new Set()
+  const push = (routed) => {
+    if (!routed?.row) return
+    const key = routed.dsh ? `dsh:${routed.dsh.row.id}` : String(routed.row.id || routed.row.base_url || '')
+    if (!key || seen.has(key)) return
+    seen.add(key)
+    list.push(routed)
+  }
+  try {
+    const routed = resolveRoutedUpstream(store, auth, 'chat', wantedModel, { allowDsWeb: false, path: '/chat/completions' })
+    if (routed?.strictMiss) {
+      result.strictMiss = routed.model
+      return result
+    }
+    if (routed) push(routed)
+  } catch { /* 路由失败时继续按列兜底 */ }
+  const blocks = store.listAllUpstreams(userId)
+  const byId = new Map(blocks.map((row) => [row.source === 'dsh' ? 'dsh:' + row.id : row.id, withParsedModels(row)]))
+  for (const entry of store.listUpstreamRoutes(userId, 'chat')) {
+    const block = byId.get(entry.id) || withParsedModels(store.getUpstream(entry.id))
+    if (!block) continue
+    const routed = toRoutedEntry(store, auth, entry, block, 'chat', '/chat/completions')
+    if (!routed) continue
+    if (entry.model) routed.model = entry.model
+    push(routed)
+  }
+  // 完全没编排过：退回第一个启用的非 DS 网页上游，保持老行为
+  if (!list.length) {
+    const fallbackRow = store.listUpstreams().find((row) => row.enabled && row.kind !== 'dsweb')
+    const row = fallbackRow ? store.getUpstream(fallbackRow.id) : null
+    if (row) push({ row, dsh: null, model: '' })
+  }
+  return result
+}
+
 const requestProtocol = (path) => (/\/messages$/.test(String(path ?? '')) ? 'anthropic' : 'openai')
 
 const toRoutedEntry = (store, auth, entry, block, capability, path = '') => {  if (entry.id.startsWith('dsh:')) {

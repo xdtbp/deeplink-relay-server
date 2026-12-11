@@ -54,7 +54,7 @@ flowchart LR
 | 导出 | `GET /api/v1/export/deepseek.zip` 官方格式导出（含附件）；`GET /api/v1/sync/export` 分页批量导出（NDJSON 流式） |
 | 语音 | `POST /api/v1/dsweb/voice/asr` 实验接口（16k PCM/WAV），TTS 音色列表查询 |
 | 文件归档 | 内容寻址去重、原子落盘、HMAC 短期票据访问 |
-| 附件压缩 | 维护页内置：均衡 / 极限 / 自定义三档画质 + 快速 / 标准 / 省资源三档速度（并发 4/2/1），WebP 重编码；压缩前自动硬链接备份，支持取消与实时进度 |
+| 附件压缩 | 维护页内置：均衡 / 极限 / 自定义三档画质 + 快速 / 标准 / 省资源三档速度（并发 4/2/1），WebP 重编码；**内置 sharp 编码器（随包分发，无需安装 ffmpeg）**；压缩前自动硬链接备份，支持取消与实时进度 |
 | WebUI | 会话 / 存储 / 备份 / 审计 / 设置 / 官方记录管理，单文件内联、无外部依赖 |
 | 备份 | 每日自动 `VACUUM INTO` 快照，保留 14 份；WebUI 可下载/校验/恢复 |
 | 更新检查 | 只读远端版本元数据，支持 GitHub Release 与自建清单 |
@@ -142,7 +142,7 @@ npm run smoke
 | `RELAY_UPSTREAM` / `RELAY_UPSTREAM_KEY` | 官方 API | 默认上游与其 Key |
 | `RELAY_DATA_DIR` | `./data` | 数据目录 |
 | `RELAY_UPDATE_REPO` | `xdtbp/deeplink-relay-server` | 更新检查仓库 |
-| `RELAY_FFMPEG` | 自动探测 | 附件压缩用的 ffmpeg 路径 |
+| `RELAY_FFMPEG` | 自动探测 | 附件压缩的可选兜底编码器（默认用内置 sharp，无需配置） |
 | `RELAY_UPDATE_TOKEN` | 空 | 仓库私有时需要的只读 PAT |
 
 **开机自启（Windows）**：
@@ -229,9 +229,12 @@ node scripts/restore.mjs backup-2026-xx-xxTxx-xx-xx.db   # 先 integrity_check�
 
 ## 更新与升级
 
-- 检查更新：启动时与每 6 小时各一次，只有远端版本严格大于本地才提醒；WebUI「设置 → 版本更新」可手动刷新。
-- 升级流程：停止进程 → 替换程序文件 → 启动；数据目录自动迁移，无需手工操作。
-- 自建清单：`RELAY_UPDATE_URL` 指向 JSON（`{"version":"…","url":"…","notes":"…"}`），适合服务器访问不了 GitHub 的场景。
+- 检查更新：启动后与每 6 小时各一次，只有远端版本严格大于本地才提醒；WebUI「设置 → 版本更新」可手动刷新/手动更新。
+- 自动更新（可选）：设置 `RELAY_UPDATE_AUTO=1` 后，检测到新版本会在后台下载、校验、解压并预检依赖，随后短暂重启；`update-supervisor.mjs` 会等待 `/healthz` 与 `/readyz`，失败自动恢复程序快照和更新前数据库。
+- 只更新代码：默认选 `*-src.zip`，不覆盖 `data/`、`node_modules/`、`node/`；依赖或 Node 版本要求变化时拒绝自动更新，需要手动使用完整 run 包。
+- 自建清单：`RELAY_UPDATE_URL` 指向 JSON（`{"version":"…","url":"…","sha256":"…","notes":"…"}`），适合服务器访问不了 GitHub 的场景。
+- 安全：自动更新要求发布包带 SHA256（GitHub 资产 digest 或清单 `sha256`）；没有摘要默认拒绝，只有显式 `RELAY_UPDATE_ALLOW_UNSIGNED=1` 才放宽。
+- 自动更新状态保存在 `data/updates/state.json`，明细日志在 `data/updates/update.log`。
 
 ## 测试
 

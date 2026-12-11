@@ -1,4 +1,4 @@
-# 中继 API 全量速查表
+﻿# 中继 API 全量速查表
 
 > 基于 `src/routes.mjs` 实际路由提取，共 **86 个接口**（含方法别名与页面路由）。
 > 详细说明见 [API.md](./API.md)；本表只回答「有哪些接口、分别干什么」。
@@ -117,7 +117,10 @@
 | `GET` | `/api/v1/dsweb/sessions` | 代理官方会话列表（`cursor` 翻页） |
 | `GET` | `/api/v1/dsweb/library` | 完整列表 + 本地差异标记（本地没有 / 有更新） |
 | `POST` | `/api/v1/dsweb/pull` | 拉取全部/选中/可同步，附件一起下载归档 |
-| `GET` | `/api/v1/dsweb/pull/:jobId` | 拉取进度与结果 |
+| `GET` | `/api/v1/dsweb/attachments` | 附件归档统计（已归档 / 缺失 / 涉及会话） |
+| `POST` | `/api/v1/dsweb/backfill` | 补齐缺失附件（只补有官方 id、未归档的部分，可传 `ids`） |
+| `GET` | `/api/v1/files/attachments` | 附件页：全部附件 + 按文件名/会话标题搜索 |
+| `GET` | `/api/v1/dsweb/pull/:jobId` | 拉取/补齐进度与结果 |
 | `POST` | `/api/v1/dsweb/pull/:jobId/cancel` | 取消任务 |
 | `GET` | `/api/v1/dsweb/voice/voices` | 官方语音列表（实验性） |
 | `POST` | `/api/v1/dsweb/voice/asr` | PCM/WAV 语音识别（实验性） |
@@ -229,3 +232,12 @@
 - **调用额度**：`takeApiBudget` 对同步、代理、用量接口做配额检查。
 - **CSRF**：Cookie 会话的写操作校验 `Origin`，Bearer 令牌不受此限。
 - **审计**：令牌、会话、设置、备份、维护等操作写入 `audit` 表，可在数据同步页查看或导出。
+
+---
+
+## 13. 客户端接口 v3（App 专用，2.19.0 已实现）
+
+App 不再直接调用上面的 86 个接口，而是调用一套**统一 16+4 个**客户端接口：以 source（local / elay / ds:<账号id>）区分历史体系，用统一 Job 覆盖迁移/导入/导出/拉取/压缩，用 prompt 协议处理覆盖/新建确认。
+
+- 规范：[CLIENT-API-v3.md](./CLIENT-API-v3.md)
+- 机器可读清单（客户端 AI 直接消费）：[client-api-v3.json](./client-api-v3.json)

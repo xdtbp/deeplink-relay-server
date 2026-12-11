@@ -74,23 +74,44 @@ export const checkUpstreamBalance = async (store, row) => {
     store.setUpstreamBalance(row.id, { error: '未配置 API Key' })
     throw Object.assign(new Error('该上游没有 API Key，无法查询余额'), { status: 400, code: 'no_key' })
   }
-  const response = await fetch(`${String(row.base_url).replace(/\/+$/, '')}/user/balance`, {
-    method: 'GET',
-    headers: { authorization: `Bearer ${key}`, 'x-api-key': key },
-    signal: AbortSignal.timeout(8000),
-  })
-  const text = await response.text()
-  let payload
-  try {
-    payload = JSON.parse(text)
-  } catch {
-    throw new Error(`余额接口返回非 JSON（HTTP ${response.status}）`)
+  // 官方与部分兼容网关是 <base>/user/balance；base 已带 /v1 的网关要退回上一层
+  const base = String(row.base_url).replace(/\/+$/, '')
+  const candidates = [`${base}/user/balance`]
+  const stripped = base.replace(/\/v1$/i, '')
+  if (stripped !== base) candidates.push(`${stripped}/user/balance`)
+  let lastError = null
+  for (const url of candidates) {
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${key}`, 'x-api-key': key },
+        signal: AbortSignal.timeout(8000),
+      })
+      const text = await response.text()
+      let payload
+      try {
+        payload = JSON.parse(text)
+      } catch {
+        lastError = new Error(`余额接口返回非 JSON（HTTP ${response.status}）`)
+        continue
+      }
+      if (!response.ok) {
+        lastError = new Error(`余额接口 HTTP ${response.status}：${text.slice(0, 120)}`)
+        continue
+      }
+      const money = balanceFromPayload(payload)
+      if (!money) {
+        lastError = new Error('余额接口返回无法识别')
+        continue
+      }
+      store.setUpstreamBalance(row.id, { balance: money.balance, currency: money.currency, error: '' })
+      return money
+    } catch (error) {
+      lastError = error
+    }
   }
-  if (!response.ok) throw new Error(`余额接口 HTTP ${response.status}：${text.slice(0, 120)}`)
-  const money = balanceFromPayload(payload)
-  if (!money) throw new Error('余额接口返回无法识别')
-  store.setUpstreamBalance(row.id, { balance: money.balance, currency: money.currency, error: '' })
-  return money
+  store.setUpstreamBalance(row.id, { error: String(lastError?.message ?? '余额接口不可用').slice(0, 200) })
+  throw lastError ?? new Error('余额接口不可用')
 }
 
 /** 刷新全部官方 API 上游（串行，单个失败不影响其它） */
