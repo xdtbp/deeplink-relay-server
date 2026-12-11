@@ -1,6 +1,6 @@
 {
   "name": "deeplink-relay-server",
-  "version": "2.20.3",
+  "version": "2.20.4",
   "private": true,
   "type": "module",
   "description": "deeplink-relay-server：DeepSeek 私人生态的中继层——全接口转发 + 多端会话同步 + DSH 账号托管 + 官方记录同步 + WebUI",

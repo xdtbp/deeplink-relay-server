@@ -1,9 +1,11 @@
 ﻿# deeplink-relay-server 发布说明
 
-- **版本**：2.20.3
+- **版本**：2.20.4
 - **交付日期**：2026-12-11
-- **包内容**：`deeplink-relay-server-2.20.3-src`（干净源码）、`deeplink-relay-server-2.20.3-run`（开箱可运行，自带 Node 运行时）
+- **包内容**：`deeplink-relay-server-2.20.4-src`（干净源码）、`deeplink-relay-server-2.20.4-run`（开箱可运行，自带 Node 运行时）
 - **Node 要求**：>= 22.13（可运行版自带 v24.21.0 Windows x64 运行时，无需另装）
+
+> **2.20.4 本次发布（2026-12-11）**：修复 `scripts/install-watchdog.ps1` 使用 `TimeSpan.MaxValue` 导致任务计划 XML 超出范围的问题（改为 3650 天重复窗口）；用于线上端到端验证 GitHub Release 自动更新链路。
 
 > **2.20.3 本次发布（2026-12-11）**：GitHub Release 自动更新（方案 A）。①新增 `RELAY_UPDATE_AUTO=1`：按间隔/时间窗检查 Release，自动下载并校验 `*-src.zip`，依赖/Node 要求变化时拒绝自动更新。②新增独立 `scripts/update-supervisor.mjs`：旧进程退出后应用文件、启动新版本、轮询 `/healthz`+`/readyz`；失败自动恢复程序快照与更新前数据库并拉起旧版本。③更新状态持久化到 `data/updates/state.json`，日志写入 `data/updates/update.log`；启动时对账未完成更新。④修复 Release zip 根目录带版本号（含 `.`）时解压找不到文件的问题，以及 Windows 子目录路径导致只应用顶层文件的问题。⑤新增 `scripts/install-watchdog.ps1`（任务计划看门狗，可选）。⑥更新下载默认选 `-src.zip`（约 1 MB），不再下载 40 MB run 包。
 
