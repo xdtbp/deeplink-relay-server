@@ -158,11 +158,16 @@ const readGitHub = async () => {
     (suffix ? usable.find((item) => String(item?.name ?? '').toLowerCase().endsWith(suffix)) : null) ||
     usable[0] ||
     null
+  // 资产走 api.github.com 端点：github.com/release-assets 在部分网络会超时/重置，
+  // API 端点配合 Accept: application/octet-stream 可稳定拿到同一份资产。
+  const apiAssetUrl = asset?.id
+    ? `https://api.github.com/repos/${config.update.repo}/releases/assets/${encodeURIComponent(String(asset.id))}`
+    : ''
   return {
     latest: String(version).replace(/^[vV]/, ''),
     releaseName: String(body.name ?? ''),
     releaseUrl: String(body.html_url ?? ''),
-    downloadUrl: String(asset?.browser_download_url ?? '') ||
+    downloadUrl: apiAssetUrl || String(asset?.browser_download_url ?? '') ||
       String(body.zipball_url ?? '') ||
       `https://github.com/${config.update.repo}/archive/refs/tags/${body.tag_name}.zip`,
     assetName: String(asset?.name ?? ''),

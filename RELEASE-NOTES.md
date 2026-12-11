@@ -1,9 +1,11 @@
 ﻿# deeplink-relay-server 发布说明
 
-- **版本**：2.20.4
+- **版本**：2.20.5
 - **交付日期**：2026-12-11
-- **包内容**：`deeplink-relay-server-2.20.4-src`（干净源码）、`deeplink-relay-server-2.20.4-run`（开箱可运行，自带 Node 运行时）
+- **包内容**：`deeplink-relay-server-2.20.5-src`（干净源码）、`deeplink-relay-server-2.20.5-run`（开箱可运行，自带 Node 运行时）
 - **Node 要求**：>= 22.13（可运行版自带 v24.21.0 Windows x64 运行时，无需另装）
+
+> **2.20.5 本次发布（2026-12-11）**：GitHub 资产下载改走 API 端点 `api.github.com/repos/.../releases/assets/:id`（`Accept: application/octet-stream`），并对网络错误/429/5xx 重试 3 次；解决部分网络下 `github.com` / `release-assets` 下载超时、`fetch failed` 的问题。
 
 > **2.20.4 本次发布（2026-12-11）**：修复 `scripts/install-watchdog.ps1` 使用 `TimeSpan.MaxValue` 导致任务计划 XML 超出范围的问题（改为 3650 天重复窗口）；用于线上端到端验证 GitHub Release 自动更新链路。
 

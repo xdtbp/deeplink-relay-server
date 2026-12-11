@@ -95,35 +95,70 @@ const ensureDirs = () => {
 }
 
 const download = async (url, dest) => {
-  const response = await fetch(url, {
-    headers: {
-      accept: 'application/zip,application/octet-stream,*/*',
-      'user-agent': `deeplink-relay-server/${config.version}`,
-    },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(300_000),
-  })
-  if (!response.ok || !response.body) throw new Error(`下载失败：HTTP ${response.status}`)
-  const length = Number(response.headers.get('content-length') || 0)
-  if (length > MAX_ZIP) throw new Error('发布包超过 200 MB，已拒绝')
-  let written = 0
-  const file = createWriteStream(dest)
-  for await (const chunk of Readable.fromWeb(response.body)) {
-    written += chunk.length
-    if (written > MAX_ZIP) {
-      file.destroy()
-      throw new Error('发布包超过 200 MB，已拒绝')
-    }
-    if (!file.write(chunk)) {
-      await new Promise((resolve) => file.once('drain', resolve))
-    }
-    if (length) setState({ progress: Math.min(45, Math.round((written / length) * 45)) })
+  const headers = {
+    // GitHub API 资产端点要求 application/octet-stream；普通下载也接受 zip
+    accept: 'application/octet-stream, application/zip, */*',
+    'user-agent': `deeplink-relay-server/${config.version}`,
   }
-  await new Promise((resolve, reject) => {
-    file.end(() => resolve())
-    file.on('error', reject)
-  })
-  return written
+  if (/^https:\/\/api\.github\.com\//i.test(String(url)) && config.update.token) {
+    headers.authorization = `Bearer ${config.update.token}`
+  }
+  let lastError = null
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1200 * attempt))
+    try {
+      const response = await fetch(url, {
+        headers,
+        redirect: 'follow',
+        signal: AbortSignal.timeout(300_000),
+      })
+      if (!response.ok || !response.body) {
+        const error = new Error(`下载失败：HTTP ${response.status}`)
+        error.status = response.status
+        // 404/401/403 之类换网络也没用；5xx / 429 才重试
+        if (![429, 500, 502, 503, 504].includes(response.status)) throw error
+        lastError = error
+        continue
+      }
+      const length = Number(response.headers.get('content-length') || 0)
+      if (length > MAX_ZIP) throw new Error('发布包超过 200 MB，已拒绝')
+      let written = 0
+      const file = createWriteStream(dest)
+      try {
+        for await (const chunk of Readable.fromWeb(response.body)) {
+          written += chunk.length
+          if (written > MAX_ZIP) {
+            file.destroy()
+            throw new Error('发布包超过 200 MB，已拒绝')
+          }
+          if (!file.write(chunk)) {
+            await new Promise((resolve) => file.once('drain', resolve))
+          }
+          if (length) setState({ progress: Math.min(45, Math.round((written / length) * 45)) })
+        }
+        await new Promise((resolve, reject) => {
+          file.end(() => resolve())
+          file.on('error', reject)
+        })
+      } catch (error) {
+        try { file.destroy() } catch { /* ignore */ }
+        throw error
+      }
+      return written
+    } catch (error) {
+      lastError = error
+      const cause = error?.cause?.code || error?.cause?.message || ''
+      log.warn('update.download_failed', {
+        attempt: attempt + 1,
+        message: String(error?.message ?? error),
+        cause,
+      })
+      // 明确的 4xx（鉴权/不存在）重试无意义，直接失败
+      if (error?.status && ![429, 500, 502, 503, 504].includes(error.status)) throw error
+    }
+  }
+  const cause = lastError?.cause?.code || lastError?.cause?.message || ''
+  throw new Error(`下载发布包失败${cause ? `（${cause}）` : ''}：${lastError?.message ?? 'unknown'}`)
 }
 
 const extract = (zipFile, staging) => {
