@@ -397,6 +397,8 @@ const attachmentSummary = (store, userId, { refresh = false } = {}) => {
 const AUTO_BACKFILL_AT = new Map()
 const AUTO_BACKFILL_GAP_MS = 10 * 60_000
 const AUTO_BACKFILL_MAX = 300
+/** 本轮失败过的会话，下一次定时拉取无条件重试；成功后再移除 */
+const AUTO_BACKFILL_RETRY = new Map()
 
 /** 任务里只存了 token 的临时引用，避免把明文令牌挂在长生命周期的 job 上 */
 const account_token = (job) => job.__tokenRef?.value ?? ''
@@ -441,19 +443,32 @@ const runJob = async (job, ctx) => {
         files: job.pendingFiles,
       })
     } else if ((job.scope === 'all' || job.scope === 'syncable') && job.withFiles !== false) {
-      // 增量拉取顺带补拉「有附件没归档」的会话；同一用户 30 分钟最多补一轮，避免反复重试失败附件
+      // 增量拉取顺带补拉「有附件没归档」的会话；失败过的会话在下一次定时拉取强制重试。
       const last = AUTO_BACKFILL_AT.get(user) || 0
-      if (Date.now() - last > AUTO_BACKFILL_GAP_MS) {
+      const due = Date.now() - last > AUTO_BACKFILL_GAP_MS
+      const retry = AUTO_BACKFILL_RETRY.get(user)
+      const retryIds = retry ? [...retry] : []
+      if (due || retryIds.length) {
         const have = new Set(job.items.map((item) => String(item.targetId || item.id)))
-        const extra = missingAttachmentSessions(store, user)
-          .filter((target) => !have.has(String(target.id)))
+        const retrySet = new Set(retryIds)
+        const missing = missingAttachmentSessions(store, user)
+        const extra = missing
+          .filter((target) => !have.has(String(target.id)) && (due || retrySet.has(String(target.id))))
           .slice(0, AUTO_BACKFILL_MAX)
+        if (due) AUTO_BACKFILL_AT.set(user, Date.now())
         if (extra.length) {
           job.items.push(...extra.map((target) => ({ id: target.id, targetId: target.id, backfill: true })))
           job.backfill = extra.length
           job.pendingFiles = extra.reduce((sum, target) => sum + target.missing, 0)
-          AUTO_BACKFILL_AT.set(user, Date.now())
-          log.info('dsweb.backfill_queued', { user, account: job.accountId, sessions: extra.length })
+          job.backfillRetryIds = new Set(extra.map((target) => String(target.id)).filter((id) => retrySet.has(id)))
+          log.info('dsweb.backfill_queued', { user, account: job.accountId, sessions: extra.length, retry: job.backfillRetryIds.size })
+        }
+        if (retry?.size) {
+          const found = new Set(missing.map((target) => String(target.id)))
+          for (const id of retryIds) {
+            if (!found.has(id)) retry.delete(id)
+          }
+          if (!retry.size) AUTO_BACKFILL_RETRY.delete(user)
         }
       }
     }
@@ -473,11 +488,13 @@ const runJob = async (job, ctx) => {
           // 官方偶发返回空会话（限流/风控）：直接跳过，绝不能用空内容覆盖本地
           if (!Array.isArray(remote.messages) || !remote.messages.length) {
             job.skipped += 1
+            if (item.backfill) job.retrySessionIds.add(String(item.targetId || item.id))
             if (job.errors.length < 30) job.errors.push(`${item.id}: 远端返回空会话，已跳过`)
             continue
           }
           if (item.targetId && item.targetId !== remote.id) remote.id = item.targetId
           const fileStats = await withFileLock(job.userId, () => archiveRemoteFiles(ctx, job, remote))
+          if (fileStats?.failed) job.retrySessionIds.add(String(item.targetId || remote.id || item.id))
           if (item.backfill) {
             job.backfillFiles += fileStats?.downloaded || 0
             job.backfillFailed += fileStats?.failed || 0
@@ -501,6 +518,7 @@ const runJob = async (job, ctx) => {
           }
         } catch (error) {
           job.failed += 1
+          if (item.backfill) job.retrySessionIds.add(String(item.targetId || item.id))
           if (error?.code === 'invalid_token') {
             job.tokenInvalid = true
             job.cancelled = true
@@ -567,6 +585,17 @@ const runJob = async (job, ctx) => {
     job.finishedAt = Date.now()
     log.warn('dsweb.pull_failed', { user, account: job.accountId, message: job.error })
   } finally {
+    try {
+      const retry = AUTO_BACKFILL_RETRY.get(job.userId) ?? new Set()
+      if (!job.cancelled) {
+        for (const id of job.backfillRetryIds ?? []) {
+          if (!job.retrySessionIds.has(id)) retry.delete(id)
+        }
+      }
+      for (const id of job.retrySessionIds) retry.add(id)
+      if (retry.size) AUTO_BACKFILL_RETRY.set(job.userId, retry)
+      else AUTO_BACKFILL_RETRY.delete(job.userId)
+    } catch { /* 失败重试集合只影响下一轮补拉，不影响任务结果 */ }
     if (ACTIVE.get(job.accountId) === job.id) ACTIVE.delete(job.accountId)
     job.current = ''
     job.__tokenRef = null
@@ -592,6 +621,8 @@ const startJob = (ctx, account, { scope = 'ids', items = [], syncMode = 'merge',
     paceMs,
     concurrency,
     touched: new Set(),
+    retrySessionIds: new Set(),
+    backfillRetryIds: new Set(),
     status: 'running',
     phase: scope === 'ids' ? 'pulling' : 'listing',
     total: items.length,

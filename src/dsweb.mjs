@@ -258,7 +258,152 @@ export const downloadRemoteFile = async (token, fileId, { isImage = false, name 
   throw failure(`附件下载失败：${last || '未知错误'}`, 0, 'file')
 }
 
-/** 官方 history_messages → 本项目 payload */
+/** 官方 THINK 片段会在正文里夹带英文搜索状态（Found 14 web pages），渲染前清掉 */
+const SEARCH_STATUS_RE = /(?:Found|Read|Searched)\s+\d+\s+web\s+pages?\s*/gi
+const stripSearchStatus = (value) => String(value ?? '').replace(SEARCH_STATUS_RE, '')
+
+/** 引用匹配只认去掉锚点后的地址：官方 references 常带 #1#2 之类的片段锚点 */
+const plainUrl = (value) => String(value ?? '').split('#')[0].replace(/\/+$/, '')
+
+/** 旧版搜索结果的发布时间是秒级时间戳；统一转成 RFC 3339 字符串 */
+const publishedAtOf = (value) => {
+  if (value == null || value === '') return null
+  const text = String(value)
+  if (/^\d+(\.\d+)?$/.test(text)) {
+    const ms = Number(text) < 1e12 ? Number(text) * 1000 : Number(text)
+    return new Date(ms).toISOString()
+  }
+  return text.slice(0, 60)
+}
+
+const searchResultsOf = (fragment, image) => {
+  const list = Array.isArray(fragment?.results) ? fragment.results.slice(0, 60) : []
+  const output = []
+  for (const item of list) {
+    const url = image ? (item?.source_page_url ?? item?.url) : item?.url
+    if (!url) continue
+    output.push({
+      title: asText(item?.title, 160),
+      url: asText(url, 600),
+      snippet: asText(item?.snippet, 240),
+      site_icon: asText(item?.site_icon ?? '', 300) || null,
+      site_name: asText(item?.site_name ?? '', 120) || null,
+      published_at: publishedAtOf(item?.published_at),
+      cite_index: Number(item?.cite_index) || 0,
+    })
+  }
+  return output
+}
+
+/**
+ * 官方正文里的 [reference:N] / [citation:N] → 客户端认识的 [citation:M]。
+ * M 与客户端来源列表的编号一致：按搜索块、搜索结果的出现顺序去重编号。
+ */
+const citationIndexer = (blocks) => {
+  const ordered = []
+  const byIndex = new Map()
+  const seen = new Set()
+  for (const block of blocks) {
+    if (block?.type !== 'search' && block?.type !== 'image_search') continue
+    for (const result of block.results ?? []) {
+      const key = plainUrl(result?.url)
+      if (!key) continue
+      if (!seen.has(key)) {
+        seen.add(key)
+        ordered.push(result.url)
+      }
+      if (result?.cite_index && !byIndex.has(result.cite_index)) {
+        byIndex.set(result.cite_index, result.url)
+      }
+    }
+  }
+  const positionOf = (url) => {
+    const key = plainUrl(url)
+    return key ? ordered.findIndex((item) => plainUrl(item) === key) : -1
+  }
+  return { ordered, byIndex, positionOf }
+}
+
+const mapCitationTokens = (text, references, indexer) =>
+  String(text ?? '').replace(/\[(reference|citation):(\d+)\]/g, (_match, kind, raw) => {
+    const n = Number(raw)
+    let url = ''
+    if (kind === 'reference') {
+      const ref = Array.isArray(references) ? references[n] : null
+      url = Array.isArray(ref?.urls) ? String(ref.urls[0] ?? '') : ''
+    } else {
+      url = indexer.byIndex.get(n) || ''
+      if (!url && n >= 1 && n <= indexer.ordered.length) url = indexer.ordered[n - 1]
+    }
+    const at = indexer.positionOf(url)
+    return at >= 0 ? `[citation:${at + 1}]` : ''
+  })
+
+/** 单个官方消息 → 助手消息；versions 由调用方按同一提问的兄弟消息补齐 */
+const assistantMessageOf = (item) => {
+  const fragments = Array.isArray(item?.fragments) ? item.fragments : []
+  const raw = []
+  for (const fragment of fragments) {
+    const type = String(fragment?.type ?? '')
+    const text = String(fragment?.content ?? '')
+    if (type === 'THINK') {
+      if (text) raw.push({ type: 'thinking', text, references: fragment.references })
+      continue
+    }
+    if (type === 'RESPONSE' || type === 'TEMPLATE_RESPONSE') {
+      if (text) raw.push({ type: 'text', text, template: type === 'TEMPLATE_RESPONSE', references: fragment.references })
+      continue
+    }
+    if (type === 'TOOL_SEARCH' || type === 'TOOL_IMAGE_SEARCH' || type === 'SEARCH') {
+      const image = type === 'TOOL_IMAGE_SEARCH'
+      const results = searchResultsOf(fragment, image)
+      if (results.length) raw.push({ type: image ? 'image_search' : 'search', query: asText(fragment.queries, 300), results })
+      continue
+    }
+    if (type === 'TOOL_OPEN') {
+      raw.push({ type: 'tool_open', name: asText(fragment.title, 60) || '打开网页' })
+      continue
+    }
+    if (type === 'TIP' && text) {
+      raw.push({ type: 'note', text, style: 'INFO' })
+      continue
+    }
+    if (type === 'CONTENT_RISK' && text) {
+      raw.push({ type: 'note', text, style: 'WARNING' })
+    }
+  }
+  const indexer = citationIndexer(raw)
+  const blocks = []
+  for (const block of raw) {
+    if (block.type === 'thinking') {
+      const thinking = stripSearchStatus(block.text)
+      if (thinking) blocks.push({ type: 'thinking', text: thinking })
+    } else if (block.type === 'text') {
+      const text = mapCitationTokens(stripSearchStatus(block.text), block.references, indexer)
+      if (text) blocks.push({ type: 'text', text, ...(block.template ? { template: true } : {}) })
+    } else {
+      blocks.push(block)
+    }
+  }
+  if (!blocks.length) {
+    const fallback = stripSearchStatus(item?.content ?? '')
+    if (fallback) blocks.push({ type: 'text', text: fallback })
+  }
+  const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n')
+  const thinking = blocks.filter((b) => b.type === 'thinking').map((b) => b.text).join('')
+  return {
+    role: 'assistant',
+    content: text,
+    blocks,
+    thinking: thinking || null,
+    status: 'done',
+    createdAt: normalizeTime(item?.inserted_at) || undefined,
+    officialId: String(item?.message_id ?? item?.id ?? ''),
+    officialParentId: item?.parent_id == null ? null : String(item.parent_id),
+  }
+}
+
+/** 官方 history_messages → 本项目 payload（当前分支 + 同提问下的全部回答版本） */
 export const conversationToPayload = (detail) => {
   const session = detail?.chat_session ?? {}
   const list = Array.isArray(detail?.chat_messages) ? detail.chat_messages : []
@@ -276,12 +421,26 @@ export const conversationToPayload = (detail) => {
     }
   }
 
+  // 助手消息按提问（parent_id）分组；同一提问下的全部回答正是官方保留的重新生成版本
+  const siblingsOf = (item) =>
+    list
+      .filter(
+        (candidate) =>
+          String(candidate?.role ?? '').toUpperCase() === 'ASSISTANT' &&
+          String(candidate?.parent_id ?? '') === String(item?.parent_id ?? '') &&
+          (Array.isArray(candidate?.fragments) ? candidate.fragments.length > 0 : Boolean(candidate?.content))
+      )
+      .sort(
+        (a, b) =>
+          normalizeTime(a?.inserted_at) - normalizeTime(b?.inserted_at) ||
+          Number(a?.message_id ?? a?.id ?? 0) - Number(b?.message_id ?? b?.id ?? 0)
+      )
+
   const messages = []
   for (const item of chain) {
-    const fragments = Array.isArray(item?.fragments) ? item.fragments : []
-    const at = normalizeTime(item?.inserted_at) || undefined
     const role = String(item?.role ?? '').toUpperCase()
     if (role === 'USER') {
+      const fragments = Array.isArray(item?.fragments) ? item.fragments : []
       const text = fragments.filter((f) => f?.type === 'REQUEST').map((f) => String(f.content ?? '')).join('\n')
       const files = []
       for (const fragment of fragments) {
@@ -289,7 +448,6 @@ export const conversationToPayload = (detail) => {
         for (const entry of fragment.files) {
           const id = fileIdOf(entry)
           files.push({
-            // 官方 id（file-xxx）先放在 remoteId；下载成功后再把 id 换成本地归档 id
             remoteId: id,
             id,
             kind: entry?.is_image ? 'image' : 'file',
@@ -299,81 +457,73 @@ export const conversationToPayload = (detail) => {
             width: Number(entry?.width ?? 0) || 0,
             height: Number(entry?.height ?? 0) || 0,
             archived: false,
-            // 仅内存里用于下载兜底，落库前会删掉
             signedPath: String(entry?.signed_path ?? ''),
           })
         }
       }
       if (!text && !files.length) continue
-      messages.push({ role: 'user', content: text, files, createdAt: at })
+      messages.push({
+        role: 'user',
+        content: text,
+        files,
+        createdAt: normalizeTime(item?.inserted_at) || undefined,
+        officialId: String(item?.message_id ?? item?.id ?? ''),
+        officialParentId: item?.parent_id == null ? null : String(item.parent_id),
+        remoteMessageId: String(item?.message_id ?? item?.id ?? ''),
+      })
       continue
     }
+    if (role !== 'ASSISTANT') continue
 
-    const blocks = []
-    for (const fragment of fragments) {
-      const text = String(fragment?.content ?? '')
-      switch (fragment?.type) {
-        case 'THINK':
-          if (text) blocks.push({ type: 'thinking', text })
-          break
-        case 'RESPONSE':
-          if (text) blocks.push({ type: 'text', text })
-          break
-        case 'TEMPLATE_RESPONSE':
-          if (text) blocks.push({ type: 'text', text, template: true })
-          break
-        case 'TIP':
-          if (text) blocks.push({ type: 'note', text, style: 'INFO' })
-          break
-        case 'CONTENT_RISK':
-          if (text) blocks.push({ type: 'note', text, style: 'WARNING' })
-          break
-        case 'TOOL_SEARCH':
-          blocks.push({
-            type: 'search',
-            query: asText(fragment.queries, 300),
-            results: (fragment.results ?? []).slice(0, 20).map((r) => ({
-              title: asText(r?.title, 160),
-              url: asText(r?.url, 600),
-              snippet: asText(r?.snippet, 240),
-            })),
-          })
-          break
-        case 'TOOL_IMAGE_SEARCH':
-          blocks.push({
-            type: 'image_search',
-            query: asText(fragment.queries, 200),
-            results: (fragment.results ?? []).slice(0, 20).map((r) => ({
-              title: asText(r?.title, 160),
-              url: asText(r?.source_page_url ?? r?.url, 600),
-              snippet: asText(r?.snippet, 240),
-            })),
-          })
-          break
-        case 'TOOL_OPEN':
-          blocks.push({ type: 'tool_open', name: String(fragment.title ?? '打开网页').slice(0, 60) })
-          break
-        default:
-          break
+    const activeId = String(item?.message_id ?? item?.id ?? '')
+    const siblings = siblingsOf(item)
+    if (!siblings.some((candidate) => String(candidate?.message_id ?? candidate?.id ?? '') === activeId)) {
+      siblings.push(item)
+      siblings.sort(
+        (a, b) =>
+          normalizeTime(a?.inserted_at) - normalizeTime(b?.inserted_at) ||
+          Number(a?.message_id ?? a?.id ?? 0) - Number(b?.message_id ?? b?.id ?? 0)
+      )
+    }
+    const built = siblings.map((sibling) => assistantMessageOf(sibling))
+    const answerHasText = (message) =>
+      (message.blocks ?? []).some(
+        (block) =>
+          (block.type === 'text' && String(block.text ?? '').trim()) ||
+          (block.type === 'thinking' && String(block.text ?? '').trim())
+      )
+    // 官方落库过程中会短暂出现没有正文的兄弟消息：不当作版本，避免空白/幽灵版本
+    const completeIndexes = built.map((_, index) => index).filter((index) => answerHasText(built[index]))
+    let activeIndex = Math.max(0, built.findIndex((message) => message.officialId === activeId))
+    if (!answerHasText(built[activeIndex])) {
+      const fallbackIndex = completeIndexes[completeIndexes.length - 1]
+      if (fallbackIndex !== undefined) {
+        activeIndex = fallbackIndex
       }
     }
-    if (!blocks.length) {
-      if (typeof item?.content === 'string' && item.content) blocks.push({ type: 'text', text: item.content })
-      else continue
+    const active = built[activeIndex]
+    if (!active) continue
+    const versionIndexes = completeIndexes.length ? completeIndexes : [activeIndex]
+    if (versionIndexes.length > 1) {
+      const versions = versionIndexes.map((index) => {
+        const message = built[index]
+        return {
+          id: `v_${message.officialId}`,
+          content: message.content,
+          thinking: message.thinking || '',
+          blocks: message.blocks,
+          createdAt: message.createdAt,
+          remoteMessageId: message.officialId,
+        }
+      })
+      active.versions = versions
+      active.activeVersionId = `v_${active.officialId}`
     }
-    const thinking = blocks.filter((b) => b.type === 'thinking').map((b) => b.text).join('')
-    messages.push({
-      role: 'assistant',
-      content: blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n'),
-      blocks,
-      thinking: thinking || null,
-      status: 'done',
-      createdAt: at,
-    })
+    active.remoteMessageId = active.officialId
+    messages.push(active)
   }
 
   const createdAt = normalizeTime(session.inserted_at) || normalizeTime(messages[0]?.createdAt) || Date.now()
-  // 网页给 API 会话生成的标题带「日期,星期,,Web,中文」前缀，这里剥掉再用首句兜底
   const firstUser = messages.find((message) => message.role === 'user')
   const title = cleanSessionTitle(session.title, String(firstUser?.content ?? '').slice(0, 60) || '官方会话')
   return {
@@ -382,7 +532,6 @@ export const conversationToPayload = (detail) => {
     pinned: Boolean(session.pinned),
     createdAt,
     updatedAt: normalizeTime(session.updated_at) || createdAt,
-    // 客户端要求每条消息都有字符串 id 与线性 parentId；官方原始数据没有，统一在这里补齐
     messages: normalizeMessages(messages),
     source: 'deepseek-web',
   }

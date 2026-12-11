@@ -1,9 +1,17 @@
 ﻿# deeplink-relay-server 发布说明
 
-- **版本**：2.20.5
+- **版本**：2.21.1
 - **交付日期**：2026-12-11
-- **包内容**：`deeplink-relay-server-2.20.5-src`（干净源码）、`deeplink-relay-server-2.20.5-run`（开箱可运行，自带 Node 运行时）
+- **包内容**：`deeplink-relay-server-2.21.1-src`（干净源码）、`deeplink-relay-server-2.21.1-run`（开箱可运行，自带 Node 运行时）
 - **Node 要求**：>= 22.13（可运行版自带 v24.21.0 Windows x64 运行时，无需另装）
+
+> **2.21.1 本次发布（2026-12-11）**：①附件下载失败的会话会记入待重试集合，**下一次定时拉取无条件重新补拉**，不再被 10 分钟自动补拉节流挡住；补拉成功或附件已归档后自动移出集合。②精简 WebUI 重复文案：去掉身份卡片与下拉池的重复提示、DSH 账号数量提示，合并附件说明，修正第三方协议提示语；保留身份名称、拖拽编排、会话结构修复、空会话引导等必要说明。
+
+> **2.21.0 本次发布（2026-12-11）**：①DS 会话版本表改为直接按官方消息树（同一 `parent_id` 的兄弟回答）生成，重新生成的历史版本不再丢失，也不再合并旧归档产生幽灵版本；②DS 正文引用 `[reference:N]`/`[citation:N]` 映射到客户端来源编号，历史与流式都能显示引用角标；③清理思考/正文里的 `Found N web pages` 状态文本；④重新生成时等待官方落出正文并切换当前分支，空壳/限频（`Editing/regeneration too frequently`）会明确提示且不产生空版本；⑤中继 API 会话落库统一 `m_1/m_2…` id，修复按接口 id 重新生成报“没有可重新生成的回答”；⑥客户端首次中继 API 对话即携带本地会话 id，首个对话不再漏存。
+
+> **2.20.9 本次发布（2026-12-11）**：修复 DS 联网搜索来源丢失。官方搜索结果是增量 patch（`fragments/<i>/results`、`/queries`），之前只处理完整片段导致客户端收不到 `event: search`。现在会累积增量结果、流结束统一下发，并在流片段为空时从官方详情补一次；客户端引用/来源可正常显示。
+
+> **2.20.8 本次发布（2026-12-11）**：①`/client/sessions/import` 支持 assistant message 的 `versions/activeVersionId`（客户端把本地重新生成的多个回答一并推送，服务端不再只剩当前一条）；②WebUI 会话详情把 `versions` 展开显示为「版本 1/n、2/n（当前）」，不再只显示一条；③客户端 `pushSession` 改为 `onConflict:'overwrite'`，重复推送会更新同一条服务器会话并补齐版本。
 
 > **2.20.5 本次发布（2026-12-11）**：GitHub 资产下载改走 API 端点 `api.github.com/repos/.../releases/assets/:id`（`Accept: application/octet-stream`），并对网络错误/429/5xx 重试 3 次；解决部分网络下 `github.com` / `release-assets` 下载超时、`fetch failed` 的问题。
 

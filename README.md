@@ -1,268 +1,299 @@
 # deeplink-relay-server
 
-## 简介
+<p align="center">
+  <strong>私人 DeepSeek 生态的中继服务器</strong><br />
+  统一上游转发 · 多端会话同步 · 官方记录归档 · 单机可部署
+</p>
 
-deeplink-relay-server 是 deeplink 生态的私有中继：向上把 DeepSeek 官方 API 与网页版包装成统一接口，向下为手机端与 Web 端提供多设备会话同步、附件归档、官方记录导入导出，以及统一的账号与上游管理。单进程、不依赖任何外部服务，数据全部留在自己的机器上；唯一的运行时依赖是不必需的 `argon2`（口令哈希，未安装时自动回退到内置 scrypt）。
+<p align="center">
+  <img alt="version" src="https://img.shields.io/badge/version-2.21.1-2f81f7" />
+  <img alt="node" src="https://img.shields.io/badge/node-%3E%3D22.13-339933" />
+  <img alt="database" src="https://img.shields.io/badge/database-SQLite%20%2B%20WAL-003b57" />
+  <img alt="license" src="https://img.shields.io/badge/license-private-lightgrey" />
+</p>
 
-架构：多个客户端（手机端 & Web）— 中继服务器 — 官方 API。
+> 当前版本：**2.21.1**（2026-12-11）
+>
+> 公开仓库：<https://github.com/xdtbp/deeplink-relay-server>  
+> 私有仓库：<https://github.com/xdtbp/deeplink-relay-server-private>
 
-```mermaid
-flowchart LR
-    subgraph clients["客户端"]
-        A["deeplink<br/>手机端"]
-        B["deeplink-web<br/>Web 端"]
-    end
-    subgraph relay["中继服务器（本项目）"]
-        R["转发 · 同步 · 归档<br/>官方账号 · WebUI"]
-    end
-    C["DeepSeek 官方 API<br/>api.deepseek.com"]
-    D["DeepSeek 网页版<br/>chat.deepseek.com"]
-    A -->|HTTPS / SSE| R
-    B -->|HTTPS / SSE| R
-    R -->|"OpenAI / Anthropic 兼容协议"| C
-    R -->|"历史 · 附件 · 聊天（PoW）"| D
-```
+## 项目定位
 
-配套项目：
+deeplink-relay-server 是 deeplink 生态的私有中继层。它把 DeepSeek 官方 API、官方网页版、DSH 账号和第三方兼容网关包装成统一接口，为手机端、Web 端和浏览器 WebUI 提供聊天、会话同步、附件归档、官方记录拉取与导出能力。
 
-| 项目 | 说明 |
-| --- | --- |
-| [deeplink](https://github.com/xdtbp/deeplink) | 手机端客户端 |
-| [deeplink-web](https://github.com/xdtbp/deeplink-web) | Web 端客户端 |
-| **deeplink-relay-server**（本项目） | 中继服务器 |
+设计目标：
 
-三个项目共同打造一个私人的 DS 生态。目前有配套的 Web 版 DS 与手机版 DS，均与中继服务器完美对接。项目大量使用 AI 进行开发。
+- **单进程、单机可跑**：一个 Node.js 进程 + 本地 SQLite，没有 Redis、消息队列或对象存储依赖。
+- **数据留在自己机器上**：会话、附件、账号令牌与密钥全部保存在本地数据目录。
+- **客户端无感切换上游**：官方 API、第三方 API、DSH 账号、DS 网页账号可以按顺序编排与故障切换。
+- **官方能力尽量保留**：联网搜索、思考、附件、引用来源、重新生成与历史版本。
 
-参考与致谢：
-
-- [auth-demo](https://github.com/ChronoKnight-ZZH/auth-demo) — 文件归档与票据设计来源
-- [dsh-ee](https://github.com/hikariming/dsh-ee) — DSH 账号托管思路来源
-- [deepseek-exporter](https://github.com/agoramachina/deepseek-exporter) — 官方导出格式参考
-
-## 功能
-
-| 功能 | 说明 |
-| --- | --- |
-| 全接口转发 | OpenAI / Anthropic 兼容协议；多上游按优先级调用，余额阈值跳过；SSE 逐块透传，断线可续推 |
-| 会话同步 | 多端实时同步（SSE 推送 + 增量流水 + 回收站）；正文 gzip 存储 |
-| DSH 账号托管 | 设备授权登录、令牌自动续期、余额实时查询 |
-| DS 网页账号 | 浏览器弹窗登录，多账号统一管理；每个账号即一条 `dsweb` 上游，聊天按顺序调用，限额/令牌失效自动切换 |
-| 官方聊天记录 | 远端列表差异标记（本地没有 / 有更新），增量/全量/定时/异步拉取；附件原件一起下载归档 |
-| 网页账号转发 | 无 API Key 时聊天走网页协议：DeepSeekHashV1 PoW（复用官网 WASM），支持图片/文档附件与联网搜索 |
-| 搜索 | 服务端全文搜索：正文 + 思考 + 联网来源 + 附件名，多词 AND，结果缓存 |
-| 记录导入 | 直接导入客户端导出的 `deepseek_data-*.zip`（≤512MB）：流式解压、分支线性化、图片落归档 |
-| 导出 | `GET /api/v1/export/deepseek.zip` 官方格式导出（含附件）；`GET /api/v1/sync/export` 分页批量导出（NDJSON 流式） |
-| 语音 | `POST /api/v1/dsweb/voice/asr` 实验接口（16k PCM/WAV），TTS 音色列表查询 |
-| 文件归档 | 内容寻址去重、原子落盘、HMAC 短期票据访问 |
-| 附件压缩 | 维护页内置：均衡 / 极限 / 自定义三档画质 + 快速 / 标准 / 省资源三档速度（并发 4/2/1），WebP 重编码；**内置 sharp 编码器（随包分发，无需安装 ffmpeg）**；压缩前自动硬链接备份，支持取消与实时进度 |
-| WebUI | 会话 / 存储 / 备份 / 审计 / 设置 / 官方记录管理，单文件内联、无外部依赖 |
-| 备份 | 每日自动 `VACUUM INTO` 快照，保留 14 份；WebUI 可下载/校验/恢复 |
-| 更新检查 | 只读远端版本元数据，支持 GitHub Release 与自建清单 |
-
-## 服务结构
+## 总体架构
 
 ```mermaid
 flowchart TB
+    subgraph clients["客户端"]
+        android["deeplink<br/>Android"]
+        web["deeplink-web<br/>Web 客户端"]
+        browser["浏览器<br/>WebUI"]
+    end
+
     subgraph edge["接入层"]
-        HTTP["http.mjs<br/>路由分发 · 鉴权 · 限流 · 日志"]
-        BRIDGE["https-bridge.mjs<br/>隧道回源补 X-Forwarded-Proto"]
+        proxy["Caddy / Nginx / 隧道<br/>TLS · SSE 透传"]
+        http["http.mjs<br/>路由 · 鉴权 · 限流 · 日志"]
     end
-    subgraph core["业务层"]
-        ROUTES["routes.mjs<br/>账号/令牌/同步/搜索/设置"]
-        PROXY["proxy.mjs<br/>上游选择 · 熔断重试 · 用量统计"]
-        DSWEB["dsweb-routes.mjs<br/>多账号 · 定时 · 异步队列"]
-        DSPROXY["dsweb-proxy.mjs<br/>Web 协议适配 OpenAI/Anthropic"]
-        POW["dsweb-pow.mjs<br/>DeepSeekHashV1 WASM"]
-        SYNC["sync/changes<br/>增量流水 · 会话版本"]
+
+    subgraph core["中继核心"]
+        auth["auth.mjs<br/>用户 / 设备 / 能力"]
+        client["client-api.mjs<br/>Client API v3"]
+        relay["proxy.mjs<br/>上游选择 · 熔断 · SSE"]
+        sync["同步与搜索<br/>会话 · 增量流水 · 全文索引"]
+        dsweb["dsweb-routes.mjs<br/>DS 账号 · 定时拉取"]
+        dsproto["dsweb-proxy.mjs<br/>网页协议适配<br/>PoW · 搜索 · 重新生成"]
+        ui["WebUI<br/>单文件内联前端"]
+        updater["self-update.mjs<br/>检查 / 校验 / 回滚"]
     end
-    subgraph data["数据层"]
-        STORE["store.mjs<br/>node:sqlite · WAL · 迁移"]
-        FILES["files.mjs<br/>内容寻址归档 · 票据"]
-        BACKUP["backup<br/>VACUUM INTO 快照"]
+
+    subgraph data["本地数据"]
+        db[("relay.db<br/>SQLite WAL")]
+        blobs[("files/blobs<br/>")]
+        backups[("backups<br/>一致性快照")]
+        secret[("secret.key<br/>加密根")]
     end
-    HTTP --> ROUTES --> STORE
-    HTTP --> PROXY --> DSWEB --> POW
-    PROXY --> FILES
-    HTTP --> DSWEB
+
+    subgraph upstream["上游"]
+        api["DeepSeek API<br/>OpenAI 兼容"]
+        third["第三方 API<br/>OpenAI / Anthropic"]
+        dsh["DSH 账号"]
+        ds["chat.deepseek.com<br/>网页版"]
+    end
+
+    android -->|"HTTPS / SSE"| proxy
+    web -->|"HTTPS / SSE"| proxy
+    browser -->|"HTTPS"| proxy
+    proxy --> http
+    http --> auth
+    http --> client
+    http --> ui
+    client --> relay
+    client --> sync
+    client --> dsweb
+    relay --> api
+    relay --> third
+    relay --> dsh
+    dsweb --> ds
+    dsweb --> dsproto
+    dsproto --> ds
+    sync --> db
+    sync --> blobs
+    dsweb --> db
+    dsweb --> blobs
+    relay --> db
+    ui --> db
+    db --> backups
+    blobs --> backups
+    secret --> db
+    updater -.-> ui
 ```
 
-| 模块 | 职责 |
-| --- | --- |
-| `src/server.mjs` | 启动装配：端口、HTTPS 桥、定时任务、维护线程 |
-| `src/http.mjs` | 请求日志、JSON 读写、错误响应、限流预算 |
-| `src/auth.mjs` | 用户/设备/会话令牌，能力白名单 |
-| `src/routes.mjs` | 账号、令牌、同步、文件、搜索、设置、备份 |
-| `src/proxy.mjs` | 转发主链路：上游解析、SSRF 校验、熔断、SSE 续推、用量统计 |
-| `src/store.mjs` | SQLite 存储：WAL、会话版本、增量流水、自动迁移 |
-| `src/files.mjs` | 附件归档：sha256 去重、原子写、票据下载 |
-| `src/dsweb*.mjs` | 官方网页版：账号、历史拉取、附件下载、Web 协议聊天、语音 |
-| `src/dsh.mjs` | DSH 账号设备授权与令牌续期 |
-| `src/settings.mjs` | 运行参数（热生效）与高级设置 |
-| `src/export*.mjs` | 官方格式导出 / 批量导出 / 流式 ZIP 写入器 |
-| `src/archive-import.mjs` | 客户端导出包导入 |
-| `src/update.mjs` | 版本检查（只读，不自动下载） |
+### 一次聊天请求
 
-数据目录：
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as 客户端
+    participant R as 中继
+    participant D as 本地数据
+    participant U as 上游
 
-```
-data/
-├─ relay.db          主库（WAL）
-├─ secret.key        令牌/上游加密密钥（自动生成，勿外传）
-├─ files/blobs/      附件原件（sha256 分桶）
-├─ backups/          自动备份
-└─ logs/             运行日志
+    C->>R: POST /api/v1/proxy/v1/chat/completions (SSE)
+    R->>R: 鉴权、限流、解析来源
+    R->>D: 读取会话上下文 / 账号配置
+    alt API / DSH / 第三方
+        R->>U: OpenAI 或 Anthropic 请求
+        U-->>R: 流式 delta
+    else DS 网页账号
+        R->>U: PoW + /api/v0/chat/completion
+        U-->>R: fragments / search / usage
+    end
+    R-->>C: SSE delta / thinking / search
+    R->>D: 落库会话、版本与用量
+    R-->>C: done + 同步事件
 ```
 
-## 接口定义
+### 分层职责
 
-完整接口契约与变更记录见 [`docs/API.md`](docs/API.md)，速查表见 [`docs/API-INDEX.md`](docs/API-INDEX.md)。
-
-## 快速配置
-
-环境要求：Node 22.13+（使用内置 `node:sqlite`）。运行时可选安装 `argon2`（仅用于口令哈希，未安装时自动回退到内置 scrypt，功能不受影响）。
-
-```bash
-# 启动（首次自动创建管理员，账号密码打印在控制台）
-RELAY_PORT=8443 RELAY_HOST=127.0.0.1 node src/server.mjs
-
-# Windows 无窗口启动
-wscript.exe 启动-无窗口.vbs
-
-# 运行测试
-npm run smoke
-```
-
-关键环境变量（完整列表见 `.env.example`）：
-
-| 变量 | 默认 | 说明 |
+| 层 | 主要模块 | 职责 |
 | --- | --- | --- |
-| `RELAY_PORT` / `RELAY_HOST` | `8443` / `127.0.0.1` | 监听地址；公网部署保持 127.0.0.1，由反代对外 |
-| `RELAY_ADMIN_PASSWORD` | 随机 | 首次启动的管理员密码 |
-| `RELAY_PUBLIC_ORIGIN` | 自动 | 对外访问地址，影响 Cookie 与回调 |
-| `RELAY_UPSTREAM` / `RELAY_UPSTREAM_KEY` | 官方 API | 默认上游与其 Key |
-| `RELAY_DATA_DIR` | `./data` | 数据目录 |
-| `RELAY_UPDATE_REPO` | `xdtbp/deeplink-relay-server` | 更新检查仓库 |
-| `RELAY_FFMPEG` | 自动探测 | 附件压缩的可选兜底编码器（默认用内置 sharp，无需配置） |
-| `RELAY_UPDATE_TOKEN` | 空 | 仓库私有时需要的只读 PAT |
+| 接入层 | `http.mjs`、`auth.mjs` | 路由、JSON、鉴权、能力白名单、限流、审计 |
+| 客户端接口 | `client-api.mjs` | Client API v3：来源、会话、聊天、附件、任务、事件 |
+| 转发层 | `proxy.mjs` | 上游编排、SSRF 校验、熔断重试、SSE 续推、用量统计 |
+| DS 网页层 | `dsweb*.mjs` | 账号登录、PoW、聊天、搜索、重新生成、历史与附件同步 |
+| 同步与搜索 | `sync`、`search.mjs` | 多端增量流水、版本冲突、全文索引 |
+| WebUI | `webui.mjs`、`public/` | 会话、存储、备份、上游、设置、审计 |
+| 数据层 | `store.mjs`、`files.mjs` | SQLite WAL、迁移、附件寻址、HMAC 票据 |
+| 更新层 | `update.mjs`、`self-update.mjs` | Release 检查、摘要校验、外部 supervisor、回滚 |
 
-**开机自启（Windows）**：
+## 主要能力
+
+| 能力 | 说明 |
+| --- | --- |
+| 全接口转发 | OpenAI / Anthropic 兼容协议；多上游按顺序调用，失败或限额自动切换，SSE 逐块透传 |
+| DS 网页聊天 | 无 API Key 时走官方网页协议；复用官网 WASM 完成 PoW；支持图片、文档、联网搜索与引用来源 |
+| 多端会话同步 | SSE 推送 + 增量流水 + 冲突版本 + 回收站；会话正文 gzip 存储 |
+| 官方记录归档 | 远端列表差异标记；增量、全量、定时、异步拉取；附件下载归档；失败附件下一轮定时拉取重试 |
+| 重新生成与版本 | 服务器 API / 服务器 DS 支持重新生成；保留历史版本，可切换当前回答 |
+| 附件 | 内容寻址去重、原子落盘、缩略图、HMAC 短期票据、删除进回收站 |
+| 搜索 | 正文、思考、联网来源、附件名全文检索，多词 AND |
+| 导入导出 | 导入官方 `deepseek_data-*.zip`；导出官方格式或 NDJSON 流式批量包 |
+| 备份 | 每日 `VACUUM INTO` 快照；WebUI 可下载、校验、恢复 |
+| WebUI | 单文件内联、无外部 CDN；会话、存储、备份、上游、设置、审计 |
+| 更新 | GitHub Release 检查；自动更新可选且默认关闭；SHA256 校验与失败回滚 |
+
+## 快速开始
+
+### 环境
+
+- Node.js **22.13+**（使用内置 `node:sqlite`）
+- 可选：`argon2`（口令哈希；未安装时回退到内置 scrypt）
+- Windows 可运行包已自带 Node，无需另装
+
+### 从源码启动
 
 ```bash
-node scripts/install-autostart.mjs            # 写入当前用户「启动」文件夹，登录后无窗口拉起
-node scripts/install-autostart.mjs --status   # 查看状态
-node scripts/install-autostart.mjs --remove   # 卸载
+npm install
+RELAY_PORT=8443 RELAY_HOST=127.0.0.1 node src/server.mjs
 ```
 
-**Linux（systemd）**：
+首次启动会自动创建管理员，并在控制台打印初始密码。随后打开 `http://127.0.0.1:8443/`。
 
-```ini
-[Unit]
-Description=deeplink-relay-server
-After=network-online.target
+### 使用发布包
 
-[Service]
-WorkingDirectory=/opt/deeplink-relay-server
-ExecStart=/usr/bin/node src/server.mjs
-Environment=RELAY_PORT=8443
-Environment=RELAY_HOST=127.0.0.1
-Environment=RELAY_PUBLIC_ORIGIN=https://relay.example.com
-Restart=always
-User=relay
-NoNewPrivileges=true
-PrivateTmp=true
+1. 从 [Releases](https://github.com/xdtbp/deeplink-relay-server/releases) 下载 `deeplink-relay-server-2.21.1-run.zip`。
+2. 解压后双击 `启动-无窗口.vbs`（Windows 后台启动），或执行 `start-windows.bat`（前台）。
+3. 浏览器打开 `http://127.0.0.1:8443/`，用控制台打印的管理员密码登录。
+4. 在「上游接口」添加官方 API、DSH 账号、DS 网页账号或第三方网关。
+5. 在「显示身份」和「服务调度」中配置客户端看到的身份与上游顺序。
 
-[Install]
-WantedBy=multi-user.target
+### Docker
+
+```bash
+docker build -t deeplink-relay-server -f deploy/Dockerfile .
+docker compose -f deploy/docker-compose.yml up -d
 ```
 
-Docker：`docker build -t deeplink-relay-server -f deploy/Dockerfile .`，或 `docker compose -f deploy/docker-compose.yml up -d`。
+## 客户端接入
 
-## 公网安全配置指南
+能力探测：`GET /api/v1/relay/info` 返回版本、开关与能力矩阵。
 
-1. **TLS 终止**：Caddy / Nginx 对外提供 HTTPS，回源 127.0.0.1:8443；或直接把隧道出口指向 8444（内置桥，自动补 `X-Forwarded-Proto`）。Caddy 需 `flush_interval -1`，Nginx 需 `proxy_buffering off`（SSE 必需）。
-2. **最小暴露**：`RELAY_HOST` 保持 `127.0.0.1`，只有反代对外；8444 只监听 127.0.0.1，勿直接暴露。
-3. **强口令**：管理员密码 ≥ 8 位；`data/secret.key` 是加密根，泄露等于全部令牌/上游 Key 泄露，务必随数据一起保密。
-4. **令牌收敛**：客户端用 `shr_...` 设备令牌并按需裁剪能力白名单；不用的令牌及时撤销。
-5. **转发面收窄**：`RELAY_PROXY_PREFIXES` 按需裁剪路径白名单；上游 SSRF 校验默认拦截私网/内网地址，仅测试环境放开 `RELAY_ALLOW_PRIVATE_UPSTREAM`。
-6. **限流与审计**：API 预算默认开启；WebUI 审计日志覆盖登录、令牌、上游、设置变更；`RELAY_TRUST_PROXY=1` 后审计记录的是反代传来的真实 IP。
-7. **官方账号隔离**：DS 网页账号令牌 AES-256-GCM 加密落库，接口不回显；使用属非公开用法，注意频率与风控风险。
-8. **更新检查只读**：检查更新仅拉取版本元数据，不自动下载、不替换文件。
-9. **备份异地化**：`data/backups/` 建议再同步一份到外部存储。
+鉴权：
 
-## 客户端接入指南
+- **设备令牌（推荐）**：WebUI 创建 `shr_...`，请求头携带 `x-relay-token`
+- **账密登录**：`POST /web/login` 换取会话令牌
 
-能力探测：`GET /api/v1/relay/info` 返回版本、开关与能力矩阵，客户端据此置灰功能。
+Client API v3 的来源模型：
 
-鉴权二选一：
-
-- **设备令牌（推荐）**：WebUI「账号与令牌」创建 `shr_...`，所有请求带 `x-relay-token`
-- **账密登录**：`POST /web/login` 换会话令牌
+| source | 含义 |
+| --- | --- |
+| `local` | 中继本地归档 / 客户端推送的本地会话 |
+| `relay` | 中继 API 账号 |
+| `ds:<id>` | 指定的 DeepSeek 网页版账号 |
 
 核心端点：
 
 | 用途 | 端点 |
 | --- | --- |
-| 聊天转发 | `/api/v1/proxy/v1/chat/completions`（OpenAI）、`/api/v1/proxy/anthropic/v1/messages`（Anthropic） |
-| 会话同步 | `/api/v1/sync/index`、`/sync/sessions/:id`、`/sync/changes`、`/sync/stream`（SSE） |
-| 批量拉取 | `/api/v1/sync/export?limit=50`（附件票据内嵌，游标续传） |
-| 附件 | `/api/v1/files/originals`、`/api/v1/files/tickets`（批量签票） |
+| 聊天 | `/api/v1/proxy/v1/chat/completions`、`/api/v1/proxy/anthropic/v1/messages` |
+| 客户端聊天 | `POST /api/v1/client/chat`（SSE） |
+| 会话 | `/api/v1/client/sessions/:source`、`/sessions/:source/:id` |
+| 重新生成 | `POST /api/v1/client/sessions/:source/:id/regenerate` |
+| 版本切换 | `POST /api/v1/client/sessions/:source/:id/actions` |
+| 同步 | `/api/v1/sync/changes`、`/api/v1/sync/stream` |
+| 附件 | `/api/v1/files/originals`、`/api/v1/files/tickets` |
 | 搜索 | `/api/v1/search?q=&scope=` |
-| 官方记录 | `/api/v1/dsweb/*`（账号、差异、拉取、定时） |
+| 官方记录 | `/api/v1/dsweb/*` |
 
-上游选择：`x-relay-upstream: <id|name>` 指定；不传时按「已配置的上游」顺序调用。客户端只带中继令牌时，存在可用 DSH 账号会自动接管，无需再填 API Key。
+完整契约见 [`docs/API.md`](docs/API.md)，速查见 [`docs/API-INDEX.md`](docs/API-INDEX.md)。
 
-同步语义：会话带独立 `rev`，写入需 `baseRev`，冲突返回当前内容由客户端裁决；`changes` 增量流水带游标，`/sync/ack` 确认进度。
+## 数据目录
 
-## 备份指南
-
-- **自动**：每 24 小时 `VACUUM INTO` 一致性快照到 `data/backups/`，保留 14 份（`RELAY_BACKUP_INTERVAL_HOURS` / `RELAY_BACKUP_KEEP` 可调），不停机。
-- **手动（WebUI）**：「备份与运维」页支持立即备份、下载、完整性校验、删除。
-- **手动（命令行）**：停机后复制 `data/relay.db`（连同 `-wal`、`-shm`），或 `sqlite3 relay.db ".backup backup.db"`。
-- **附件**：`data/files/blobs/` 与 `data/secret.key` 需随库一起备份，缺一不可。
-- **恢复（必须离线）**：
-
-```bash
-node scripts/restore.mjs backup-2026-xx-xxTxx-xx-xx.db   # 先 integrity_check，再恢复
+```text
+data/
+├─ relay.db          主库（SQLite WAL）
+├─ secret.key        令牌与上游密钥的加密根
+├─ files/blobs/      附件原件（sha256 分桶、内容寻址）
+├─ backups/          自动与手动备份
+├─ logs/             运行日志
+└─ updates/          自动更新状态与日志
 ```
 
-脚本会先把当前库保存为 `pre-restore-*.db`；检测到 `relay.db-wal` 时提示先停服务。
+`relay.db`、`data/files/blobs/` 与 `data/secret.key` 必须一起备份；缺少 `secret.key` 时已加密的账号令牌无法恢复。
 
-## 更新与升级
+## 公网部署与安全
 
-- 检查更新：启动后与每 6 小时各一次，只有远端版本严格大于本地才提醒；WebUI「设置 → 版本更新」可手动刷新/手动更新。
-- 自动更新（可选）：设置 `RELAY_UPDATE_AUTO=1` 后，检测到新版本会在后台下载、校验、解压并预检依赖，随后短暂重启；`update-supervisor.mjs` 会等待 `/healthz` 与 `/readyz`，失败自动恢复程序快照和更新前数据库。
-- 只更新代码：默认选 `*-src.zip`，不覆盖 `data/`、`node_modules/`、`node/`；依赖或 Node 版本要求变化时拒绝自动更新，需要手动使用完整 run 包。
-- 自建清单：`RELAY_UPDATE_URL` 指向 JSON（`{"version":"…","url":"…","sha256":"…","notes":"…"}`），适合服务器访问不了 GitHub 的场景。
-- 安全：自动更新要求发布包带 SHA256（GitHub 资产 digest 或清单 `sha256`）；没有摘要默认拒绝，只有显式 `RELAY_UPDATE_ALLOW_UNSIGNED=1` 才放宽。
-- 自动更新状态保存在 `data/updates/state.json`，明细日志在 `data/updates/update.log`。
+1. **TLS 终止**：Caddy / Nginx 对外提供 HTTPS，回源 `127.0.0.1:8443`；SSE 需要关闭代理缓冲（Caddy `flush_interval -1`，Nginx `proxy_buffering off`）。
+2. **最小暴露**：`RELAY_HOST` 保持 `127.0.0.1`，只由反代对外。
+3. **强口令**：管理员密码至少 8 位；`data/secret.key` 泄露等同于全部令牌与上游 Key 泄露。
+4. **令牌收敛**：设备令牌按需裁剪能力；不用的令牌及时撤销。
+5. **出站校验**：上游与头像请求接入 SSRF 防护；测试环境才可放开 `RELAY_ALLOW_PRIVATE_UPSTREAM`。
+6. **限流与审计**：默认开启 API 预算；WebUI 审计覆盖登录、令牌、上游与设置变更。
+7. **官方账号风险**：DS 网页账号属于非公开用法，令牌加密落库且不回显，但请自行评估频率、风控与账号风险。
+8. **备份异地化**：建议把 `data/backups/` 再同步到另一块磁盘或对象存储。
+
+## 更新与发布
+
+- 当前版本：**2.21.1**。
+- 发布物：`deeplink-relay-server-2.21.1-run.zip`（Windows 开箱运行，自带 Node）与 `deeplink-relay-server-2.21.1-src.zip`（干净源码）。
+- 下载：<https://github.com/xdtbp/deeplink-relay-server/releases>（私有仓库使用对应的 private Releases）。
+- 手动检查：WebUI「设置 → 版本更新」。
+- 自动更新：设置 `RELAY_UPDATE_AUTO=1` 后启用；**默认关闭**（`0`）。
+- 自动更新只应用 `*-src.zip`，不覆盖 `data/`、`node_modules/`、`node/`；依赖或 Node 要求变化时拒绝自动更新。
+- 失败时 `scripts/update-supervisor.mjs` 会恢复程序快照与更新前数据库，并拉起旧版本。
+- 发布包要求 SHA256；没有摘要默认拒绝。
 
 ## 测试
 
 ```bash
-npm run smoke              # 契约 33 项
-npm run test:search        # 搜索 31 项
-npm run test:export        # 批量导出 18 项
-npm run test:export-deepseek  # 官方格式导出 14 项
-npm run test:dsweb         # 官方账号 37 项
-npm run test:failover      # 限额切换 7 项
-npm run test:voice         # 语音 5 项
-npm run test:dsweb-proxy   # Web 协议适配 7 项
-npm run test:update        # 更新检查 23 项（不联网）
-npm run test:migration     # 迁移 7 项
+npm run smoke
+npm run test:search
+npm run test:export
+npm run test:export-deepseek
+npm run test:dsweb
+npm run test:failover
+npm run test:voice
+npm run test:dsweb-proxy
+npm run test:update
+npm run test:migration
 ```
 
-## 目录
+发布前还会运行 `verify-release.ps1`：隔离数据目录启动、登录、WebUI、包审计、语法检查、压缩包中文名与运行时硬链接等 52 项检查。
 
-```
-├─ src/            服务端源码（仅可选依赖 argon2）
-├─ public/         WebUI 静态资源（KaTeX 本地化）
-├─ docs/           API 契约、设计文档、发布清单
-├─ test/           单元与端到端测试（官方接口全部走本地 mock）
-├─ scripts/        备份恢复、证书生成、开机自启
+## 目录结构
+
+```text
+├─ src/            服务端源码
+├─ public/         WebUI 静态资源
+├─ docs/           API 契约与设计文档
+├─ test/           单元与端到端测试（官方接口走本地 mock）
+├─ scripts/        备份恢复、证书、更新 supervisor、开机自启
 ├─ deploy/         systemd / Caddy / Nginx / Docker 示例
 └─ data/           运行数据（自动生成）
 ```
 
-## 许可
+## 配套项目
 
-客户端前端基于 DeepSeek 官方 `chat-demo`（MIT）修改；本中继为独立实现，仅做转发与存取，与 DeepSeek 官方无关。账号登录属于非公开用法，请自行评估风险。
+| 项目 | 说明 |
+| --- | --- |
+| [deeplink](https://github.com/xdtbp/deeplink) | Android 客户端 |
+| [deeplink-web](https://github.com/xdtbp/deeplink-web) | Web 客户端 |
+| **deeplink-relay-server** | 中继服务器 |
+
+## 致谢
+
+- [auth-demo](https://github.com/ChronoKnight-ZZH/auth-demo) — 文件归档与票据设计参考
+- [dsh-ee](https://github.com/hikariming/dsh-ee) — DSH 账号托管思路参考
+- [deepseek-exporter](https://github.com/agoramachina/deepseek-exporter) — 官方导出格式参考
+
+## 许可与声明
+
+客户端前端基于 DeepSeek 官方 `chat-demo`（MIT）修改；本中继为独立实现，仅做转发、同步与本地归档，与 DeepSeek 官方无关。DS 网页账号登录与转发属于非公开用法，请自行评估并承担相关风险。

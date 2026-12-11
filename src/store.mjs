@@ -1918,6 +1918,17 @@ export class Store {
     ).run(source, origin, origin, linkSource, linkSource, linkRemoteId, linkRemoteId, userId, id).changes
   }
 
+  /** 按客户端来源 id 找已经推送过的会话，保证重试不会重复创建 */
+  findSessionByLink(userId, linkSource, linkRemoteId) {
+    if (!linkSource || !linkRemoteId) return null
+    return this.#stmt(
+      `SELECT id, rev, updated_at, title, size, pinned, source, origin, link_source, link_remote_id
+       FROM sessions
+       WHERE user_id = ? AND link_source = ? AND link_remote_id = ? AND deleted = 0
+       ORDER BY updated_at DESC LIMIT 1`
+    ).get(userId, String(linkSource), String(linkRemoteId)) ?? null
+  }
+
   /** DS 网页账号行（含 enabled） */
   listDsWebAccountRows(userId) {
     return this.#stmt('SELECT * FROM ds_web_accounts WHERE user_id = ? ORDER BY is_default DESC, created_at ASC').all(userId)

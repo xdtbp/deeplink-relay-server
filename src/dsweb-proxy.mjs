@@ -236,9 +236,9 @@ export const applyPatch = (state, payload) => {
     for (const fragment of fragments) {
       const block = searchBlockOf(fragment)
       if (block) {
-        state.fragments.push({ type: block.type, content: '' })
+        const holder = { type: block.type, content: '', search: block }
+        state.fragments.push(holder)
         state.searches.push(block)
-        state.onSearch?.(block)
         continue
       }
       const type = fragment?.type === 'THINK' ? 'thinking' : 'text'
@@ -265,15 +265,54 @@ export const applyPatch = (state, payload) => {
     for (const fragment of payload.v) {
       const block = searchBlockOf(fragment)
       if (block) {
-        state.fragments.push({ type: block.type, content: '' })
+        state.fragments.push({ type: block.type, content: '', search: block })
         state.searches.push(block)
-        state.onSearch?.(block)
         continue
       }
       const type = fragment?.type === 'THINK' ? 'thinking' : 'text'
       const content = String(fragment?.content ?? '')
       state.fragments.push({ type, content })
       if (content) state.onDelta(type, content)
+    }
+    return
+  }
+  // 官方搜索结果是增量 patch：fragments/<index>/results、fragments/<index>/queries。
+  // 这里把结果累积到对应搜索片段，流结束后再统一 onSearch，避免只有空查询没有来源。
+  if (payload.p && payload.p.includes('fragments') && (payload.p.endsWith('/results') || payload.p.endsWith('/queries'))) {
+    const parts = payload.p.split('/')
+    const rawIndex = parts[parts.length - 2]
+    const index = rawIndex === '-1' ? state.fragments.length - 1 : Number(rawIndex)
+    const holder = state.fragments[index]
+    if (holder?.search) {
+      if (payload.p.endsWith('/queries')) {
+        const queries = Array.isArray(payload.v) ? payload.v : [payload.v]
+        const text = queries.map((item) => safeText(item?.query ?? item, 300)).filter(Boolean).join(' / ')
+        if (text) holder.search.query = text
+      } else {
+        const value = payload.v
+        const incoming = (Array.isArray(value) ? value : (Array.isArray(value?.results) ? value.results : [value]))
+          .filter((item) => item && typeof item === 'object')
+        const results = Array.isArray(holder.search.results) ? holder.search.results : []
+        const keyOf = (item) => String(item?.url ?? item?.source_page_url ?? '') || `${String(item?.title ?? '')}|${String(item?.snippet ?? '')}`
+        if (payload.o === 'APPEND') {
+          const seen = new Set(results.map(keyOf))
+          for (const item of incoming) {
+            if (!seen.has(keyOf(item))) {
+              results.push(item)
+              seen.add(keyOf(item))
+            }
+          }
+        } else if (incoming.length) {
+          holder.search.results = incoming
+        } else {
+          holder.search.results = results
+        }
+        holder.search.results = (holder.search.results ?? []).slice(0, 20).map((item) => ({
+          title: safeText(item?.title, 160),
+          url: safeText(item?.source_page_url ?? item?.url, 600),
+          snippet: safeText(item?.snippet, 240),
+        }))
+      }
     }
     return
   }
@@ -295,22 +334,23 @@ export const applyPatch = (state, payload) => {
   }
 }
 
-const streamCompletion = async (token, sessionId, prompt, refFileIds, { thinking, search, parentMessageId = null }, handlers) => {
-  const pow = await createPow(token, '/api/v0/chat/completion')
-  const res = await fetch(`${config.dsweb.base}/api/v0/chat/completion`, {
+const streamCompletion = async (token, sessionId, prompt, refFileIds, { thinking, search, parentMessageId = null }, handlers, override = null) => {
+  const pow = await createPow(token, override?.endpoint || '/api/v0/chat/completion')
+  const requestBody = override?.body || {
+    chat_session_id: sessionId,
+    // 续聊必须挂在上一轮消息下面；传 null 会被官方当成新的根分支（表现为“重新发一条/编辑输入”）
+    parent_message_id: parentMessageId ?? null,
+    model_type: 'default',
+    prompt,
+    ref_file_ids: refFileIds,
+    thinking_enabled: Boolean(thinking),
+    search_enabled: Boolean(search),
+    preempt: false,
+  }
+  const res = await fetch(`${config.dsweb.base}${override?.endpoint || '/api/v0/chat/completion'}`, {
     method: 'POST',
     headers: webHeaders(token, { 'x-ds-pow-response': pow, accept: 'text/event-stream' }),
-    body: JSON.stringify({
-      chat_session_id: sessionId,
-      // 续聊必须挂在上一轮消息下面；传 null 会被官方当成新的根分支（表现为“重新发一条/编辑输入”）
-      parent_message_id: parentMessageId ?? null,
-      model_type: 'default',
-      prompt,
-      ref_file_ids: refFileIds,
-      thinking_enabled: Boolean(thinking),
-      search_enabled: Boolean(search),
-      preempt: false,
-    }),
+    body: JSON.stringify(requestBody),
     signal: AbortSignal.timeout(300000),
   })
   if (!res.ok) throw webError(`Web completion HTTP ${res.status}`, { status: res.status })
@@ -351,8 +391,12 @@ const streamCompletion = async (token, sessionId, prompt, refFileIds, { thinking
       if (!raw) continue
       let payload
       try { payload = JSON.parse(raw) } catch { continue }
-      if (event === 'hint' && payload?.type === 'error') {
-        state.error = payload.content || 'Web 接口返回错误'
+      // 官方把重新生成上限等拒绝原因放在 toast/hint 事件里，不能当空流处理
+      if ((event === 'hint' || event === 'toast') && payload?.type === 'error') {
+        const content = String(payload.content || payload.message || 'Web 接口返回错误')
+        state.error = /regeneration limit|regenerate limit|too frequent|too many|重新生成.{0,6}(上限|限制|频繁)|次数.{0,4}(上限|用完)|(编辑|重新生成).{0,4}频繁/i.test(content)
+          ? '官方重新生成过于频繁，请稍后再试'
+          : content
         state.finished = true
         break
       }
@@ -366,10 +410,21 @@ const streamCompletion = async (token, sessionId, prompt, refFileIds, { thinking
   }
   reader.cancel().catch(() => {})
   if (state.error) throw webError(state.error)
+  // 搜索来源在流结束后统一下发一次（含增量补全后的完整 results），避免客户端只收到空查询。
+  const seenSearch = new Set()
+  const finalSearches = []
+  for (const block of state.searches) {
+    if (!block?.results?.length) continue
+    const key = `${block.type}:${block.query}:${String(block.results[0]?.url ?? '')}`
+    if (seenSearch.has(key)) continue
+    seenSearch.add(key)
+    finalSearches.push(block)
+    try { state.onSearch?.(block) } catch { /* 客户端断开不影响收尾 */ }
+  }
   return {
     text: state.fragments.filter((f) => f.type === 'text').map((f) => f.content).join(''),
     thinking: state.fragments.filter((f) => f.type === 'thinking').map((f) => f.content).join(''),
-    searches: state.searches,
+    searches: finalSearches,
     usage: state.usage,
   }
 }
@@ -578,3 +633,22 @@ export const handleDsWebChat = async ({ req, res, store, userId, token, path, bo
 export const createDsSession = createSession
 export const streamDsCompletion = streamCompletion
 export const uploadDsFile = uploadFile
+
+/**
+ * 官方网页的「重新生成」：替换/分支同一提问下的回答，不会新增重复用户消息。
+ * 使用官方 /api/v0/chat/regenerate + chat_message_id（旧回答）/parent_message_id（提问）。
+ */
+export const regenerateDsCompletion = (token, sessionId, assistantMessageId, parentMessageId, { thinking = false, search = false } = {}, handlers = {}) => {
+  const numeric = (value) => (/^\d+$/.test(String(value)) ? Number(value) : value)
+  const body = {
+    chat_session_id: sessionId,
+    child_message_id: numeric(assistantMessageId),
+    thinking_enabled: Boolean(thinking),
+    search_enabled: Boolean(search),
+    user_options: {},
+  }
+  return streamCompletion(token, sessionId, '', [], { thinking, search }, handlers, {
+    endpoint: '/api/v0/chat/regenerate',
+    body,
+  })
+}

@@ -1589,7 +1589,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                       <option value="new">只导入本地没有的</option>
                     </select>
                   </label>
-                  <div class="hint" style="margin:0 0 8px">拉取会同时下载附件（已归档的不会重复下载）</div>
+                  <div class="hint" style="margin:0 0 8px">拉取会同时下载附件</div>
                   <div class="row" style="flex-wrap:wrap;gap:8px">
                     <button id="dsPullSyncable">拉取可同步</button>
                     <button class="ghost" id="dsPullSelected">拉取选中</button>
@@ -1599,7 +1599,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                     <button class="ghost" id="dsFixFiles">补齐缺失附件</button>
                     <span class="meta" id="dsFilesHint"></span>
                   </div>
-                  <div class="hint" id="dsFilesTip" style="margin-top:4px">历史拉取时没下载成功的附件，会用同一个 DS 账号重新补下；已归档的不会重复下载</div>
+                  <div class="hint" id="dsFilesTip" style="margin-top:4px">失败附件会在下次定时拉取时重试；已归档的不重复下载</div>
                   <div class="hidden" id="dsProgressWrap" style="margin-top:12px">
                     <div class="import-bar">
                       <div class="import-track"><div class="import-fill" id="dsFill"></div></div>
@@ -1629,7 +1629,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                 <div class="ds-list" id="dsSessions">
                   <div class="empty">还没有读取远端列表</div>
                 </div>
-                <div class="hint" id="dsListHint">左侧会先拉取完整列表，按标题和更新时间标记可同步的对话</div>
+                <div class="hint" id="dsListHint">列表按更新时间标记可同步对话</div>
               </div>
             </div>
           </div>
@@ -1643,7 +1643,6 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
 
           <div class="card" id="identityCard">
             <div class="card-head"><h2>显示身份</h2><div class="spacer"></div><span class="meta" id="idMeta">-</span></div>
-            <div class="hint" style="margin-bottom:10px">客户端请求名称与头像时返回这里选中的身份</div>
             <label for="idSource">来源</label>
             <select id="idSource" class="grow"></select>
             <div id="idLocal" class="id-local">
@@ -1751,7 +1750,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
                 <div class="board-lanes" id="boardLanes"></div>
               </div>
               <aside class="board-pool">
-                <div class="pool-head"><b>可用来源</b><span class="meta" style="font-size:9.5px;font-weight:400">拖拽调整</span></div>
+                <div class="pool-head"><b>可用来源</b></div>
                 <div class="pool-items" id="boardPool"></div>
                 <div class="pool-tip">拖到左侧通道加入<br />拖回这里从编排中移除</div>
               </aside>
@@ -1795,7 +1794,6 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           <div class="tab-panel hidden" data-upanel="dsh">
             <div class="card">
               <div class="card-head"><h2>DSH 账号</h2><div class="spacer"></div><button id="dshAdd">浏览器授权</button></div>
-              <div class="hint" style="margin-bottom:10px">可添加多个账号</div>
               <div class="list" id="dshList"></div>
               <div class="split" style="margin-top:12px">
                 <div><label for="dshName">备注名</label><input id="dshName" placeholder="可选，便于区分" /></div>
@@ -1869,7 +1867,7 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           <div class="tab-panel hidden" data-upanel="thirdparty">
             <div class="card">
               <div class="card-head"><h2>第三方 API</h2></div>
-              <div class="hint" style="margin-bottom:10px">兼容 OpenAI / Anthropic 协议请求协议需要与网关配置的协议一致，中继不做协议互转</div>
+              <div class="hint" style="margin-bottom:10px">兼容 OpenAI / Anthropic 协议；请求协议需与网关一致，中继不做转换</div>
               <div class="split">
                 <div><label for="tpName">名称</label><input id="tpName" placeholder="例如：某某网关" /></div>
                 <div><label for="tpBase">Base URL</label><input id="tpBase" placeholder="https://api.example.com/v1" /></div>
@@ -6019,13 +6017,29 @@ export const renderWebUi = ({ nonce }) => `<!DOCTYPE html>
           staleTip.textContent = '本地已有内容可读；从官方刷新失败：' + (warning || '未知原因')
           msgs.appendChild(staleTip)
         }
+        var displayMessages = []
         messages.forEach(function (m) {
+          if (m && m.role === 'assistant' && Array.isArray(m.versions) && m.versions.length) {
+            m.versions.forEach(function (v, vi) {
+              displayMessages.push(Object.assign({}, m, {
+                content: v.content,
+                blocks: v.blocks,
+                thinking: v.thinking,
+                __version: (vi + 1) + '/' + m.versions.length,
+                __versionActive: v.id === m.activeVersionId,
+              }))
+            })
+          } else {
+            displayMessages.push(m)
+          }
+        })
+        displayMessages.forEach(function (m) {
           var isUser = m.role === 'user'
           var bubble = document.createElement('div')
           bubble.className = 'msg ' + (isUser ? 'user' : 'assistant')
           var role = document.createElement('div')
           role.className = 'role'
-          role.textContent = isUser ? '用户' : '助手'
+          role.textContent = isUser ? '用户' : ('助手' + (m.__version ? ' · 版本 ' + m.__version : '') + (m.__versionActive ? '（当前）' : ''))
           bubble.appendChild(role)
 
           var blocks = Array.isArray(m.blocks) ? m.blocks : []

@@ -17,12 +17,12 @@ import { readIdentitySettings, writeIdentitySettings, resolveIdentity } from './
 import { chatModelList, canonicalModel, isDefaultModel, upstreamModelName, MODEL_CHAT, MODEL_FLASH } from './upstream-model.mjs'
 import { clientChatCandidates, assertSafeUpstream } from './proxy.mjs'
 import { extractTokens } from './usage.mjs'
-import { transcribe } from './transcript.mjs'
+import { searchHistoryBlocks, transcribe } from './transcript.mjs'
 import { checkUpstreamBalance, refreshAfterUpstreamCall } from './upstream-balance.mjs'
 import { refreshUserDsh, refreshAfterCall } from './dsh-balance.mjs'
 import { listRemoteSessions, listAllRemoteSessions, fetchRemoteConversation, downloadRemoteFile, conversationToPayload, mergePayloads } from './dsweb.mjs'
 import { normalizeMessages } from './session-shape.mjs'
-import { buildPrompt, createDsSession, streamDsCompletion, uploadDsFile } from './dsweb-proxy.mjs'
+import { buildPrompt, createDsSession, streamDsCompletion, regenerateDsCompletion, uploadDsFile } from './dsweb-proxy.mjs'
 import { openZipBuffer, importArchive } from './archive-import.mjs'
 import { buildDeepSeekSession } from './export-deepseek.mjs'
 import { ZipWriter } from './zip-writer.mjs'
@@ -541,6 +541,17 @@ const upsertDsSession = (ctx, userId, accountId, payload, origin = 'pull') => {
   return payload
 }
 
+/** 官方回答是否已落库出正文（刚生成时可能先出现空壳消息） */
+const hasAnswerText = (message) => {
+  if (String(message?.content ?? '').trim()) return true
+  const blocks = Array.isArray(message?.blocks) ? message.blocks : []
+  return blocks.some((block) => {
+    if (block?.type === 'text') return String(block.text ?? '').trim() !== ''
+    if (block?.type === 'thinking') return String(block.text ?? block.thinking ?? '').trim() !== ''
+    return false
+  })
+}
+
 /**
  * 客户端要求每条消息都有字符串 id 与 parentId，时间戳是整数；
  * 缺 id / 浮点时间戳都可能让严格类型的客户端判整条会话加载失败（空白页）。
@@ -576,15 +587,11 @@ const hydrateDsPayload = async (ctx, userId, source, id, current = null, { force
   if (!token) throw Object.assign(new Error('DS 账号令牌失效，请重新登录'), { status: 409, code: 'source_unavailable' })
   const remote = await fetchRemoteConversation(token, id)
   if (!String(remote?.id || '').trim()) remote.id = id
-  // DS 账号是官方的实时映射：正文每次都回官方取，附件不落本地也不展示
-  const merged = current && (current.messages ?? []).length ? mergePayloads(current, remote) : remote
-  merged.id = id
-  merged.messages = ensureMessageIds(merged.messages)
-  if (!force && current && (current.messages ?? []).length && merged.messages.length < (current.messages ?? []).length) {
-    // 官方快照比本地归档短（落库延迟）时不要用短快照覆盖更完整的归档
-    merged.messages = current.messages
-  }
-  return merged
+  // DS 账号是官方的实时映射：正文、版本分支都只认官方返回。
+  // 本地归档只用于官方读取失败时兜底，不能反过来覆盖官方的版本表（否则会出现幽灵重新生成）。
+  remote.id = id
+  remote.messages = ensureMessageIds(remote.messages)
+  return remote
 }
 
 const refreshDsList = async (ctx, userId, accountId, { pages = 3 } = {}) => {
@@ -800,8 +807,19 @@ export const dsLiveList = async (ctx, userId, accountId, { force = false } = {})
   const key = `${userId}:${accountId}`
   const hit = DS_LIVE.get(key)
   const snap = hit?.items?.length ? { items: hit.items, at: Number(hit.at) || 0 } : readDsSnapshot(ctx, userId, accountId)
-  // 客户端切标签经常带 refresh=force：60 秒内不重复刷新，避免把官方接口打满
-  const minAge = force ? 60_000 : DS_LIVE_TTL
+  // 手动下拉（force）必须让用户看到新列表：同步回官方拉前几页再返回，后台继续补全；
+  // 自动切换标签仍走 TTL/60 秒去抖，避免把官方接口打满。
+  if (snap && force) {
+    const token = dsToken(ctx, userId, accountId)
+    if (!token) throw Object.assign(new Error('DS 账号令牌已失效，请重新登录'), { status: 409, code: 'source_unavailable' })
+    const items = await listAllRemoteSessions(token, { maxPages: 8, paceMs: 120 })
+    const at = now()
+    ctx.store.setClientCache(dsSnapshotKey(userId, accountId), JSON.stringify(items), at)
+    DS_LIVE.set(key, { at, items })
+    backgroundFullDs(ctx, userId, accountId)
+    return { items, at, stale: false, cached: false, partial: true, refreshing: true }
+  }
+  const minAge = DS_LIVE_TTL
   if (snap) {
     const due = now() - snap.at >= minAge
     if (due) backgroundFullDs(ctx, userId, accountId)
@@ -1441,6 +1459,24 @@ const lastOfficialMessageId = async (token, sessionId) => {
   }
 }
 
+const searchesFromPayload = (payload) => {
+  const messages = Array.isArray(payload?.messages) ? payload.messages : []
+  const assistant = [...messages].reverse().find((message) => message?.role === 'assistant')
+  const blocks = Array.isArray(assistant?.blocks) ? assistant.blocks : []
+  return blocks
+    .filter((block) => block?.type === 'search' || block?.type === 'image_search')
+    .filter((block) => Array.isArray(block.results) && block.results.length)
+    .map((block) => ({
+      type: block.type,
+      query: String(block.query ?? ''),
+      results: block.results.slice(0, 20).map((item) => ({
+        title: String(item?.title ?? '').slice(0, 160),
+        url: String(item?.url ?? '').slice(0, 600),
+        snippet: String(item?.snippet ?? '').slice(0, 240),
+      })),
+    }))
+}
+
 const chatDs = async (req, res, ctx, userId, body, source) => {
   const accountId = source.slice(3)
   const token = dsToken(ctx, userId, accountId)
@@ -1472,40 +1508,73 @@ const chatDs = async (req, res, ctx, userId, body, source) => {
     body.web_search_options ||
     (Array.isArray(body.tools) && body.tools.some((tool) => /search/i.test(String(tool?.type ?? tool?.name ?? ''))))
   )
+  const thinking = body.thinking === true || body.thinking?.type === 'enabled'
   try {
     let parentMessageId = null
-    if (sessionId) parentMessageId = await lastOfficialMessageId(token, sessionId)
-    else sessionId = await createDsSession(token)
+    if (sessionId) {
+      if (body.parentMessageId) {
+        // 分支切换后继续：把客户端选中的消息映射回官方 message_id
+        const currentPayload = payloadOf(ctx, userId, sessionId)
+        const picked = (currentPayload?.messages ?? []).find((message) => String(message?.id || '') === String(body.parentMessageId))
+        parentMessageId = picked?.officialId || String(body.parentMessageId)
+      } else {
+        parentMessageId = await lastOfficialMessageId(token, sessionId)
+      }
+    } else sessionId = await createDsSession(token)
     if (!body.stream) {
-      const result = await streamDsCompletion(token, sessionId, prompt, attachments, { thinking: false, search, parentMessageId }, { onDelta: () => {}, createdAt: now() })
+      const result = await streamDsCompletion(token, sessionId, prompt, attachments, { thinking, search, parentMessageId }, { onDelta: () => {}, createdAt: now() })
+      let searches = result.searches || []
+      // 流式片段偶尔不会带搜索 results；从官方详情补一次（官方落库可能稍慢）
+      if (search && !searches.length) {
+        for (let attempt = 0; attempt < 3 && !searches.length; attempt += 1) {
+          if (attempt) await new Promise((resolve) => setTimeout(resolve, 500))
+          try {
+            const remote = await fetchRemoteConversation(token, sessionId)
+            searches = searchesFromPayload(remote)
+          } catch { /* 继续重试 */ }
+        }
+      }
       recordDsChatCall(ctx, userId, { accountId, status: 200, startedAt, streamed: false, usage: result.usage })
+      if (search) log.info('client.ds_search', { sessionId, streamed: false, count: searches.length })
       if (body.copyMode !== 'off') void mirrorDsSession(ctx, userId, accountId, token, sessionId)
       return ok(req, res, {
         sessionId,
         messageId: '',
         content: result.text,
         thinking: result.thinking,
-        searches: result.searches || [],
+        searches,
         title: '',
         contextPolicy: 'none',
       })
     }
     sseOpen(res, req)
-    sseSend(res, 'meta', { sessionId, source, model: 'ds-chat', search, createdAt: now() })
-    const result = await streamDsCompletion(token, sessionId, prompt, attachments, { thinking: false, search, parentMessageId }, {
+    sseSend(res, 'meta', { sessionId, source, model: 'ds-chat', search, thinking, createdAt: now() })
+    const result = await streamDsCompletion(token, sessionId, prompt, attachments, { thinking, search, parentMessageId }, {
       onDelta: (type, text) => sseSend(res, type === 'thinking' ? 'thinking' : 'delta', { text }),
       // 联网搜索块单独下发，支持 search/image_search/tool_open 三种
       onSearch: (block) => sseSend(res, 'search', block),
       createdAt: now(),
     })
+    let searches = result.searches || []
+    if (search && !searches.length) {
+      for (let attempt = 0; attempt < 3 && !searches.length; attempt += 1) {
+        if (attempt) await new Promise((resolve) => setTimeout(resolve, 500))
+        try {
+          const remote = await fetchRemoteConversation(token, sessionId)
+          searches = searchesFromPayload(remote)
+        } catch { /* 继续重试 */ }
+      }
+      for (const block of searches) sseSend(res, 'search', block)
+    }
     recordDsChatCall(ctx, userId, { accountId, status: 200, startedAt, streamed: true, usage: result.usage })
+    if (search) log.info('client.ds_search', { sessionId, streamed: true, count: searches.length })
     sseSend(res, 'done', {
       sessionId,
       messageId: '',
       title: '',
       contextPolicy: 'none',
       search,
-      searches: result.searches || [],
+      searches,
       usage: result.usage || null,
     })
     res.end()
@@ -1524,18 +1593,20 @@ const mirrorDsSession = async (ctx, userId, accountId, token, sessionId) => {
   try {
     // 官方落库比流结束稍慢：拿不到最后一条助手消息时重试几次
     let payload = null
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    let ready = false
+    for (let attempt = 0; attempt < 10; attempt += 1) {
       payload = await fetchRemoteConversation(token, sessionId)
       const last = (payload.messages ?? [])[payload.messages.length - 1]
-      if (last && String(last.role || '') !== 'user') break
+      if (last && String(last.role || '') !== 'user' && hasAnswerText(last)) {
+        ready = true
+        break
+      }
       await new Promise((resolve) => setTimeout(resolve, 700))
     }
-    if (!payload) return
-    // DS 账号只做官方的镜像索引：附件不落到本地（客户端也不展示），只留正文
-    const local = payloadOf(ctx, userId, sessionId)
-    // 本地已有更完整内容时不被较短的快照覆盖
-    const merged = local && (local.messages ?? []).length > (payload.messages ?? []).length ? mergePayloads(local, payload) : payload
-    upsertDsSession(ctx, userId, accountId, merged, 'pull')
+    // 官方还在落库时先不镜像空壳，避免 WebUI/离线副本出现空白回答
+    if (!payload || !ready) return
+    // DS 账号只做官方的镜像索引：正文与版本都直接采用官方快照，不混入旧归档
+    upsertDsSession(ctx, userId, accountId, payload, 'pull')
   } catch { /* 抄写失败不影响聊天 */ }
 }
 const contentToText = (content) => {
@@ -1560,7 +1631,7 @@ const payloadMessages = (payload) => {
 }
 
 /** 客户端 relay 对话的抄写：只在 sessionId 合法时做，失败不影响回复 */
-const transcribeRelayChat = (ctx, userId, body, { reply, thinking, startedAt, history }) => {
+const transcribeRelayChat = (ctx, userId, body, { reply, thinking, startedAt, history, searches = [] }) => {
   try {
     if (String(body.copyMode || '') === 'off') return
     const sessionId = String(body.sessionId || '')
@@ -1583,6 +1654,7 @@ const transcribeRelayChat = (ctx, userId, body, { reply, thinking, startedAt, hi
       messages,
       reply,
       thinking,
+      searches,
       title: String(body.title || ''),
       startedAt,
       origin: '',
@@ -1651,7 +1723,7 @@ const recordDsChatCall = (ctx, userId, { accountId, status, startedAt, streamed,
   }
 }
 
-const chatRelay = async (req, res, ctx, userId, body) => {
+const chatRelay = async (req, res, ctx, userId, body, options = {}) => {
   const rawModel = String(body.model || '').trim()
   const canonical = isDefaultModel(rawModel) ? '' : canonicalModel(rawModel)
   // 客户端历史里常见的 deepseek-chat 在 API 源按「默认」处理，真正发给上游时再映射成官方模型名
@@ -1666,10 +1738,14 @@ const chatRelay = async (req, res, ctx, userId, body) => {
   }
 
   const history = []
-  if (body.sessionId) history.push(...payloadMessages(payloadOf(ctx, userId, String(body.sessionId))))
-  const messages = history.map((m) => ({ role: m.role, content: m.text }))
-  for (const message of Array.isArray(body.messages) ? body.messages : []) {
-    messages.push({ role: message?.role === 'assistant' ? 'assistant' : 'user', content: contentToText(message?.content) })
+  if (!options.contextMessages && body.sessionId) history.push(...payloadMessages(payloadOf(ctx, userId, String(body.sessionId))))
+  const messages = options.contextMessages
+    ? options.contextMessages.map((message) => ({ role: message.role, content: contentToText(message.content) }))
+    : history.map((m) => ({ role: m.role, content: m.text }))
+  if (!options.contextMessages) {
+    for (const message of Array.isArray(body.messages) ? body.messages : []) {
+      messages.push({ role: message?.role === 'assistant' ? 'assistant' : 'user', content: contentToText(message?.content) })
+    }
   }
 
   const streamed = Boolean(body.stream)
@@ -1704,6 +1780,20 @@ const chatRelay = async (req, res, ctx, userId, body) => {
     if (streamed && (dsh || String(row.kind || '') === 'deepseek')) {
       payload.stream_options = { include_usage: true }
     }
+    // API 源的联网搜索/思考开关：和本地 API 请求使用同一组 DeepSeek 工具定义；
+    // 第三方网关不保证支持这些内置工具，不强行注入。
+    if (dsh || String(row.kind || '') === 'deepseek') {
+      const searchOn = Boolean(
+        body.search === true || body.webSearch === true || body.web_search === true ||
+        body.search_enabled === true ||
+        (Array.isArray(body.tools) && body.tools.some((tool) => /search/i.test(String(tool?.type ?? tool?.name ?? ''))))
+      )
+      const thinkingOn = body.thinking === true || body.thinking?.type === 'enabled'
+      payload.thinking = { type: thinkingOn ? 'enabled' : 'disabled' }
+      const tools = [{ type: 'deepseek_read_url', name: 'deepseek_read_url' }]
+      if (searchOn) tools.push({ type: 'deepseek_web_search', name: 'deepseek_web_search' })
+      payload.tools = tools
+    }
 
     let upstream
     try {
@@ -1731,8 +1821,16 @@ const chatRelay = async (req, res, ctx, userId, body) => {
       const message = result?.choices?.[0]?.message ?? {}
       const content = String(message.content ?? '')
       const thinking = String(message.reasoning_content ?? '')
+      let extra = {}
+      if (typeof options.onComplete === 'function') {
+        try {
+          extra = (await options.onComplete({ content, thinking, usage: result?.usage ?? null })) || {}
+        } catch (error) {
+          log.warn('client.chat_on_complete_failed', { message: String(error?.message ?? error) })
+        }
+      }
       recordRelayCall(ctx, userId, { row, dsh, modelName, status: 200, startedAt, streamed: false, usage: result?.usage ?? null })
-      transcribeRelayChat(ctx, userId, body, { reply: content, thinking, startedAt, history })
+      if (!options.onComplete) transcribeRelayChat(ctx, userId, body, { reply: content, thinking, startedAt, history })
       return ok(req, res, {
         sessionId: body.sessionId || '',
         messageId: '',
@@ -1741,6 +1839,7 @@ const chatRelay = async (req, res, ctx, userId, body) => {
         title: '',
         contextPolicy: 'session',
         usage: result?.usage ?? null,
+        ...extra,
       })
     }
 
@@ -1755,6 +1854,10 @@ const chatRelay = async (req, res, ctx, userId, body) => {
     let thinking = ''
     let usage = null
     let streamError = ''
+    const toolQueries = new Map()
+    const toolKinds = new Map()
+    const toolSearchSeen = new Set()
+    const searches = []
     try {
       while (true) {
         const { done, value } = await reader.read()
@@ -1781,6 +1884,39 @@ const chatRelay = async (req, res, ctx, userId, body) => {
               thinking += delta.reasoning_content
               sseSend(res, 'thinking', { text: delta.reasoning_content })
             }
+            // 上游内置联网搜索：call_started 记查询，call_completed 带 sources 时下发统一 search 事件
+            const toolEvent = parsed?.choices?.[0]?.server_tool_event
+            const call = toolEvent?.call ?? {}
+            if (toolEvent?.type === 'call_started') {
+              if (call.id) {
+                toolQueries.set(call.id, Array.isArray(call.action?.queries) ? call.action.queries : [])
+                toolKinds.set(call.id, String(call.type || call.kind || ''))
+              }
+            } else if (toolEvent?.type === 'call_completed') {
+              const toolName = String(toolKinds.get(call.id) || call.type || call.kind || '')
+              const results = (!toolName || /search/i.test(toolName)) && Array.isArray(call.sources)
+                ? call.sources
+                  .filter((item) => item && typeof item.url === 'string' && item.url)
+                  .map((item) => ({
+                    title: String(item.title ?? '').slice(0, 160),
+                    url: item.url.slice(0, 600),
+                    snippet: String(item.snippet ?? '').slice(0, 240),
+                    site_name: String(item.site_name ?? ''),
+                    site_icon: String(item.site_icon ?? ''),
+                    published_at: String(item.published_at ?? ''),
+                  }))
+                : []
+              if (results.length) {
+                const key = String(call.id || '') || `url:${results[0].url}`
+                if (!toolSearchSeen.has(key)) {
+                  toolSearchSeen.add(key)
+                  const queries = toolQueries.get(call.id) ?? []
+                  const block = { type: /image/i.test(toolName) ? 'image_search' : 'search', id: key, queries, results }
+                  searches.push(block)
+                  sseSend(res, 'search', block)
+                }
+              }
+            }
           } catch { /* 忽略非 JSON 帧 */ }
         }
       }
@@ -1797,16 +1933,26 @@ const chatRelay = async (req, res, ctx, userId, body) => {
       return true
     }
 
+    let extra = {}
+    if (typeof options.onComplete === 'function') {
+      try {
+        extra = (await options.onComplete({ content, thinking, usage, searches })) || {}
+      } catch (error) {
+        log.warn('client.chat_on_complete_failed', { message: String(error?.message ?? error) })
+      }
+    }
     sseSend(res, 'done', {
       sessionId: body.sessionId || '',
       messageId: '',
       title: '',
       contextPolicy: 'session',
       usage: usage || null,
+      searches,
+      ...extra,
     })
     res.end()
     recordRelayCall(ctx, userId, { row, dsh, modelName, status: 200, startedAt, streamed: true, usage, tapText: tail })
-    transcribeRelayChat(ctx, userId, body, { reply: content, thinking, startedAt, history })
+    if (!options.onComplete) transcribeRelayChat(ctx, userId, body, { reply: content, thinking, startedAt, history, searches })
     return true
   }
 
@@ -1822,6 +1968,156 @@ const chatRelay = async (req, res, ctx, userId, body) => {
 const needAccount = (ctx, userId, source) => {
   if (sourceKind(source) !== 'ds') return null
   return ctx.store.getDsWebAccount(userId, String(source).slice(3))
+}
+
+/* ------------------------------------------------------------ 客户端推送会话 */
+
+const PUSH_MAX_SESSIONS = 40
+const PUSH_MAX_MESSAGES = 2000
+const PUSH_MAX_TEXT = 200_000
+const PUSH_LINK_SOURCE = 'client-push'
+const PUSH_ID_RE = /^[A-Za-z0-9_-]{8,64}$/
+
+const clampTimestamp = (value, fallback = now()) => {
+  const at = Number(value)
+  if (!Number.isFinite(at) || at <= 0) return fallback
+  return Math.min(at, now() + 5 * 60_000)
+}
+
+/** 客户端消息 → 服务端 payload；附件只接受本用户已上传的 file_ id */
+/** 客户端推送消息里的 assistant 块白名单；搜索/思考/正文都保留 */
+const pushBlocks = (input) => {
+  const blocks = []
+  for (const block of Array.isArray(input) ? input.slice(0, 200) : []) {
+    if (!block || typeof block !== 'object') continue
+    const type = String(block.type || '')
+    if (type === 'text' || type === 'thinking') {
+      blocks.push({ type, text: String(block.text ?? block.thinking ?? '').slice(0, PUSH_MAX_TEXT) })
+    } else if (type === 'search' || type === 'image_search') {
+      blocks.push({
+        type,
+        query: String(block.query ?? '').slice(0, 300),
+        results: (Array.isArray(block.results) ? block.results.slice(0, 20) : []).map((item) => ({
+          title: String(item?.title ?? '').slice(0, 160),
+          url: String(item?.url ?? '').slice(0, 600),
+          snippet: String(item?.snippet ?? '').slice(0, 240),
+        })),
+      })
+    } else if (type === 'tool_open') {
+      blocks.push({ type, name: String(block.name ?? '').slice(0, 60) })
+    } else if (type === 'note') {
+      blocks.push({ type, text: String(block.text ?? '').slice(0, PUSH_MAX_TEXT), style: String(block.style ?? 'INFO').slice(0, 20) })
+    }
+  }
+  return blocks
+}
+
+const pushMessage = (ctx, userId, raw, warnings) => {
+  if (!raw || typeof raw !== 'object') return null
+  const role = raw.role === 'assistant' ? 'assistant' : raw.role === 'user' ? 'user' : ''
+  if (!role) return null
+  const content = String(raw.content ?? '').slice(0, PUSH_MAX_TEXT)
+  const thinking = String(raw.thinking ?? '').slice(0, PUSH_MAX_TEXT)
+  const blocks = pushBlocks(raw.blocks)
+  const rawFiles = Array.isArray(raw.files) ? raw.files : []
+  const attachmentIds = Array.isArray(raw.attachments) ? raw.attachments : []
+  const files = []
+  for (const file of rawFiles.slice(0, 100)) {
+    const id = String(file?.id ?? '')
+    if (!id.startsWith('file_')) {
+      if (id) warnings.missingFiles += 1
+      continue
+    }
+    const meta = ctx.store.getAppFile(userId, id)
+    if (!meta || Number(meta.deleted) !== 0) {
+      warnings.missingFiles += 1
+      continue
+    }
+    files.push({
+      id: meta.id,
+      kind: meta.is_image ? 'image' : 'file',
+      name: meta.name || String(file?.name ?? '附件').slice(0, 160),
+      mime: meta.mime || '',
+      size: Number(meta.size) || 0,
+      archived: true,
+    })
+  }
+  for (const idRaw of attachmentIds.slice(0, 100)) {
+    const id = String(idRaw || '')
+    if (!id.startsWith('file_') || files.some((file) => file.id === id)) continue
+    const meta = ctx.store.getAppFile(userId, id)
+    if (!meta || Number(meta.deleted) !== 0) {
+      warnings.missingFiles += 1
+      continue
+    }
+    files.push({
+      id: meta.id,
+      kind: meta.is_image ? 'image' : 'file',
+      name: meta.name || '附件',
+      mime: meta.mime || '',
+      size: Number(meta.size) || 0,
+      archived: true,
+    })
+  }
+  const message = {
+    role,
+    content,
+    createdAt: clampTimestamp(raw.createdAt),
+  }
+  if (PUSH_ID_RE.test(String(raw.id || ''))) message.id = String(raw.id)
+  if (thinking) message.thinking = thinking
+  if (blocks.length) message.blocks = blocks
+  if (files.length) message.files = files
+  if (role === 'assistant' && Array.isArray(raw.versions) && raw.versions.length) {
+    const versions = []
+    for (const item of raw.versions.slice(0, 50)) {
+      if (!item || typeof item !== 'object') continue
+      const versionId = String(item.id || '').slice(0, 80) || `v_${versions.length + 1}`
+      const versionBlocks = pushBlocks(item.blocks)
+      const versionContent = String(item.content ?? '').slice(0, PUSH_MAX_TEXT) ||
+        versionBlocks.filter((block) => block.type === 'text').map((block) => block.text || '').join('')
+      versions.push({
+        id: versionId,
+        content: versionContent,
+        blocks: versionBlocks.length ? versionBlocks : (versionContent ? [{ type: 'text', text: versionContent }] : []),
+        thinking: String(item.thinking ?? '').slice(0, PUSH_MAX_TEXT),
+        createdAt: clampTimestamp(item.createdAt, message.createdAt),
+      })
+    }
+    if (versions.length) {
+      message.versions = versions
+      message.activeVersionId = versions.some((version) => version.id === String(raw.activeVersionId || ''))
+        ? String(raw.activeVersionId)
+        : versions[versions.length - 1].id
+    }
+  }
+  return message
+}
+
+const pushSessionPayload = (ctx, userId, raw) => {
+  if (!raw || typeof raw !== 'object') return null
+  const warnings = { missingFiles: 0 }
+  const messages = []
+  for (const item of Array.isArray(raw.messages) ? raw.messages.slice(0, PUSH_MAX_MESSAGES) : []) {
+    const message = pushMessage(ctx, userId, item, warnings)
+    if (message) messages.push(message)
+  }
+  if (!messages.length) return null
+  const firstUser = messages.find((message) => message.role === 'user')
+  const title = String(raw.title || firstUser?.content || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 255)
+  return {
+    payload: {
+      title: title || '未命名会话',
+      pinned: Boolean(raw.pinned),
+      createdAt: clampTimestamp(raw.createdAt),
+      updatedAt: clampTimestamp(raw.updatedAt),
+      messages,
+    },
+    warnings,
+  }
 }
 
 export const handleClientApi = async (req, res, url, ctx, auth) => {
@@ -1998,9 +2294,320 @@ export const handleClientApi = async (req, res, url, ctx, auth) => {
       return true
     }
 
+    // 客户端把本地聊天/本地 DS 会话推送到服务器源（目前支持 API 源与服务器本地）
+    // 附件必须先用 /attachments 上传，这里只接受属于当前用户的 file_ id。
+    if (sub === '/sessions/import' && req.method === 'POST') {
+      const body = await readJson(req, Math.min(config.maxBody.sync, 32 * 1024 * 1024)).catch(() => null)
+      if (!body || !Array.isArray(body.sessions) || !body.sessions.length) {
+        return failClient(req, res, 400, 'invalid_request', 'sessions 不能为空'), true
+      }
+      const target = String(body.source || 'relay')
+      if (target !== 'relay' && target !== 'local') {
+        return failClient(req, res, 400, 'invalid_request', '只支持导入到 relay 或 local'), true
+      }
+      const policy = ['skip', 'overwrite', 'new'].includes(String(body.onConflict || ''))
+        ? String(body.onConflict)
+        : 'skip'
+      const results = []
+      let created = 0
+      let updated = 0
+      let skipped = 0
+      let failed = 0
+      for (const raw of body.sessions.slice(0, PUSH_MAX_SESSIONS)) {
+        const clientId = String(raw?.id || raw?.sessionId || '').slice(0, 80)
+        if (!clientId) { results.push({ clientId: '', id: '', status: 'failed', error: '缺少客户端会话 id' }); failed += 1; continue }
+        try {
+          const built = pushSessionPayload(ctx, userId, raw)
+          if (!built) { results.push({ clientId, id: '', status: 'failed', error: '没有可导入的消息' }); failed += 1; continue }
+          const linked = ctx.store.findSessionByLink(userId, PUSH_LINK_SOURCE, clientId)
+          let serverId = ''
+          let status = 'created'
+          if (linked) {
+            if (policy === 'overwrite') {
+              serverId = linked.id
+              status = 'updated'
+              updated += 1
+            } else {
+              results.push({ clientId, id: linked.id, status: 'skipped', error: '', missingFiles: 0, note: 'already_imported' })
+              skipped += 1
+              continue
+            }
+          } else {
+            const candidate = PUSH_ID_RE.test(clientId) ? clientId : `push_${randomUUID().replace(/-/g, '').slice(0, 16)}`
+            const occupied = ctx.store.getSession(userId, candidate)
+            if (occupied) {
+              if (policy !== 'new') {
+                results.push({ clientId, id: occupied.id, status: 'skipped', error: '', missingFiles: 0, note: 'id_conflict' })
+                skipped += 1
+                continue
+              }
+              serverId = `push_${randomUUID().replace(/-/g, '').slice(0, 16)}`
+            } else {
+              serverId = candidate
+            }
+            created += 1
+          }
+          const payload = {
+            id: serverId,
+            ...built.payload,
+            messages: normalizeMessages(built.payload.messages),
+          }
+          ctx.store.upsertSessionFromServer(userId, serverId, payload, 'push')
+          ctx.store.setSessionSource(userId, serverId, target, {
+            origin: 'push',
+            linkSource: PUSH_LINK_SOURCE,
+            linkRemoteId: clientId,
+          })
+          results.push({
+            clientId,
+            id: serverId,
+            status,
+            error: '',
+            missingFiles: built.warnings.missingFiles,
+          })
+        } catch (error) {
+          failed += 1
+          results.push({ clientId, id: '', status: 'failed', error: String(error?.message ?? error) })
+        }
+      }
+      return ok(req, res, {
+        source: target,
+        onConflict: policy,
+        created,
+        updated,
+        skipped,
+        failed,
+        results,
+      }), true
+    }
+
+    // 服务端 API 会话重新生成：不追加新的用户消息，用同一提问重新请求上游，
+    // 旧回答保留在 message.versions 中，新回答成为 activeVersion。
+    const regenMatch = sub.match(/^\/sessions\/([^/]+)\/([^/]+)\/regenerate$/)
+    if (regenMatch && req.method === 'POST') {
+      const source = decodeURIComponent(regenMatch[1])
+      const id = decodeURIComponent(regenMatch[2])
+      const kind = sourceKind(source)
+      const body = await readJson(req, config.maxBody.json).catch(() => ({}))
+      if (kind === 'ds') {
+        const accountId = source.slice(3)
+        const token = dsToken(ctx, userId, accountId)
+        if (!token) return failClient(req, res, 409, 'source_unavailable', 'DS 账号令牌已失效，请重新登录'), true
+        let remote
+        try {
+          remote = await fetchRemoteConversation(token, id)
+        } catch (error) {
+          return failClient(req, res, 502, 'session_unavailable', `读取官方会话失败：${error?.message ?? error}`, { retryable: true }), true
+        }
+const list = remote?.messages ?? []
+        const wanted = String(body.messageId || '')
+        const lastAssistantIndex = list.map((message) => message?.role).lastIndexOf('assistant')
+        const targetIndex = wanted
+          ? list.findIndex((message) => message?.role === 'assistant' && (
+              String(message.officialId || '') === wanted ||
+              String(message.remoteMessageId || '') === wanted ||
+              String(message.id || '') === wanted ||
+              String(message.activeVersionId || '') === wanted ||
+              (Array.isArray(message.versions) && message.versions.some((version) =>
+                String(version?.id || '') === wanted || String(version?.remoteMessageId || '') === wanted
+              ))
+            ))
+          : lastAssistantIndex
+        const assistantIndex = targetIndex >= 0 ? targetIndex : lastAssistantIndex
+        const assistant = list[assistantIndex]
+        const question = list[assistantIndex - 1]
+        if (!assistant?.officialId || question?.role !== 'user' || !question?.officialId) {
+          return failClient(req, res, 400, 'invalid_request', '官方会话没有可重新生成的回答'), true
+        }
+        // 指定版本时用该版本对应的官方消息 id（v_<id>、remoteMessageId、officialId 都认）
+        let childOfficialId = String(assistant.officialId)
+        if (wanted && wanted !== childOfficialId && wanted !== String(assistant.remoteMessageId || '')) {
+          const version = (assistant.versions ?? []).find((item) =>
+            String(item?.id || '') === wanted || String(item?.remoteMessageId || '') === wanted
+          )
+          if (version?.remoteMessageId) childOfficialId = String(version.remoteMessageId)
+          else if (/^v_\d+$/.test(wanted)) childOfficialId = wanted.slice(2)
+        }
+        const search = Boolean(
+          body.search === true || body.webSearch === true || body.web_search === true ||
+          body.search_enabled === true ||
+          (Array.isArray(body.tools) && body.tools.some((tool) => /search/i.test(String(tool?.type ?? tool?.name ?? ''))))
+        )
+        const thinking = body.thinking === true || body.thinking?.type === 'enabled'
+        const startedAt = Date.now()
+        sseOpen(res, req)
+        sseSend(res, 'meta', { sessionId: id, source, model: 'ds-chat', search, thinking, createdAt: now() })
+        try {
+          // 官方偶尔会返回“空流”（限流/瞬时失败），个别旧分支也会被拒绝；
+          // 先原目标重试，再退回当前叶子分支重新生成，保证任意版本都能出结果。
+          let result = null
+          let usedChildId = childOfficialId
+          const candidates = [childOfficialId]
+          if (String(assistant.officialId || '') !== String(childOfficialId)) {
+            candidates.push(String(assistant.officialId))
+          }
+          for (const candidate of candidates) {
+            for (let attempt = 0; attempt < 2 && !result; attempt += 1) {
+              let emitted = 0
+              const attemptResult = await regenerateDsCompletion(
+                token,
+                id,
+                candidate,
+                question.officialId,
+                { thinking, search },
+                {
+                  onDelta: (type, text) => {
+                    emitted += 1
+                    sseSend(res, type === 'thinking' ? 'thinking' : 'delta', { text })
+                  },
+                  onSearch: (block) => {
+                    emitted += 1
+                    sseSend(res, 'search', block)
+                  },
+                  createdAt: now(),
+                }
+              )
+              if (attemptResult.text || attemptResult.thinking || (attemptResult.searches ?? []).length || emitted) {
+                result = attemptResult
+                usedChildId = candidate
+                break
+              }
+              if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 1500))
+            }
+            if (result) break
+          }
+          if (!result || (!result.text && !result.thinking && !(result.searches ?? []).length)) {
+            sseSend(res, 'error', { code: 'ds_regenerate_empty', message: '官方没有返回内容，请重试', retryable: true })
+            res.end()
+            return true
+          }
+          recordDsChatCall(ctx, userId, { accountId, status: 200, startedAt, streamed: true, usage: result.usage })
+          // 官方会新增一条同提问回答；等官方落库后整份回源，版本表完全以官方树为准
+          const beforeVersions = Array.isArray(assistant.versions) ? assistant.versions.length : 1
+          const beforeIds = new Set([
+            String(assistant.officialId || ''),
+            ...(assistant.versions ?? []).map((version) => String(version?.remoteMessageId || '')),
+          ])
+          let updated = null
+          let versionId = ''
+          let ready = false
+          for (let attempt = 0; attempt < 20; attempt += 1) {
+            try { updated = await fetchRemoteConversation(token, id) } catch { updated = null }
+            const updatedList = updated?.messages ?? []
+            const newAssistant = updatedList[updatedList.map((message) => message?.role).lastIndexOf('assistant')]
+            const newId = String(newAssistant?.remoteMessageId || newAssistant?.officialId || '')
+            const afterVersions = Array.isArray(newAssistant?.versions) ? newAssistant.versions.length : 1
+            // 必须等官方把“新回答”落成正文并设为当前分支，否则客户端会把旧回答当成结果
+            if (
+              newAssistant &&
+              hasAnswerText(newAssistant) &&
+              newId &&
+              !beforeIds.has(newId) &&
+              afterVersions >= beforeVersions
+            ) {
+              ready = true
+              versionId = String(newAssistant.activeVersionId || '')
+              break
+            }
+            await new Promise((resolve) => setTimeout(resolve, 600))
+          }
+          // 官方还没落出正文/还没切换分支时不写空壳；客户端的流式内容会先留在界面上
+          if (ready && updated?.messages?.length) {
+            upsertDsSession(ctx, userId, accountId, updated, 'regenerate')
+          }
+          sseSend(res, 'done', {
+            sessionId: id,
+            messageId: usedChildId,
+            title: '',
+            contextPolicy: 'none',
+            search,
+            searches: result.searches || [],
+            usage: result.usage || null,
+            versionId,
+          })
+          res.end()
+        } catch (error) {
+          const message = error?.message ?? String(error)
+          sseSend(res, 'error', { code: 'ds_regenerate_failed', message, retryable: true })
+          res.end()
+        }
+        return true
+      }
+      if (kind !== 'relay') return failClient(req, res, 400, 'invalid_request', '该来源不支持重新生成'), true
+      const payload = payloadOf(ctx, userId, id)
+      if (!payload || !(payload.messages ?? []).length) {
+        return failClient(req, res, 404, 'not_found', '会话不存在或没有消息'), true
+      }
+      // 读取接口会规整 id（m_1、m_2…）；这里用同一套规整结果，客户端传回的 id 才能对上
+      payload.messages = ensureMessageIds(payload.messages)
+      const lastAssistant = payload.messages.map((message) => message?.role).lastIndexOf('assistant')
+      let targetIndex = body.messageId
+        ? payload.messages.findIndex((message) => message?.role === 'assistant' && String(message.id || '') === String(body.messageId))
+        : lastAssistant
+      if (targetIndex < 0 && body.messageId) targetIndex = lastAssistant
+      if (targetIndex < 0) return failClient(req, res, 400, 'invalid_request', '没有可重新生成的回答'), true
+      const questionIndex = targetIndex - 1
+      const question = payload.messages[questionIndex]
+      if (question?.role !== 'user') return failClient(req, res, 400, 'invalid_request', '回答前没有对应的提问'), true
+      const messageText = (message) => {
+        if (message?.role === 'user') return String(message.content ?? '')
+        const blocks = Array.isArray(message?.blocks) ? message.blocks : []
+        return blocks.filter((block) => block?.type === 'text').map((block) => block.text || '').join('')
+      }
+      const contextMessages = payload.messages.slice(0, questionIndex + 1).map((message) => ({
+        role: message.role === 'assistant' ? 'assistant' : 'user',
+        content: messageText(message),
+      }))
+      const startedAt = Date.now()
+      const regenBody = {
+        ...body,
+        source,
+        sessionId: id,
+        stream: true,
+        copyMode: 'off',
+      }
+      await chatRelay(req, res, ctx, userId, regenBody, {
+        contextMessages,
+        onComplete: ({ content, thinking, searches }) => {
+          const current = payloadOf(ctx, userId, id)
+          if (current?.messages?.length) current.messages = ensureMessageIds(current.messages)
+          const target = current?.messages?.[targetIndex]
+          if (!current || !target) return {}
+          const oldSnapshot = {
+            id: target.activeVersionId || target.id || `v_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+            content: String(target.content ?? '') || (Array.isArray(target.blocks)
+              ? target.blocks.filter((block) => block?.type === 'text').map((block) => block.text || '').join('')
+              : ''),
+            blocks: Array.isArray(target.blocks) ? target.blocks : [],
+            thinking: String(target.thinking ?? ''),
+            createdAt: Number(target.createdAt) || startedAt,
+          }
+          const versions = Array.isArray(target.versions) ? target.versions.slice() : []
+          if (!versions.length) versions.push(oldSnapshot)
+          const versionId = `v_${randomUUID().replace(/-/g, '').slice(0, 12)}`
+          const blocks = []
+          if (thinking) blocks.push({ type: 'thinking', text: thinking })
+          blocks.push(...searchHistoryBlocks(searches))
+          if (content) blocks.push({ type: 'text', text: content })
+          versions.push({ id: versionId, content, blocks, thinking: thinking || '', createdAt: now() })
+          current.messages[targetIndex] = {
+            ...target,
+            content,
+            thinking: thinking || '',
+            blocks,
+            activeVersionId: versionId,
+            versions,
+          }
+          ctx.store.upsertSessionFromServer(userId, id, current, 'regenerate')
+          ctx.store.setSessionSource(userId, id, 'relay', { origin: 'regenerate' })
+          return { versionId, messageId: String(target.id || ''), versions: versions.length }
+        },
+      })
+      return true
+    }
+
     const sessionMatch = sub.match(/^\/sessions\/([^/]+)\/([^/]+?)(\/meta)?$/)
-    if (sessionMatch && req.method === 'GET') {
-      const source = decodeURIComponent(sessionMatch[1])
+    if (sessionMatch && req.method === 'GET') {      const source = decodeURIComponent(sessionMatch[1])
       const id = decodeURIComponent(sessionMatch[2])
       const wantMeta = Boolean(sessionMatch[3])
       const kind = sourceKind(source)
@@ -2142,6 +2749,31 @@ export const handleClientApi = async (req, res, url, ctx, auth) => {
         }
         ctx.store.setSessionPinned(userId, id, pinned)
         return ok(req, res, { ok: true, action, pinned }), true
+      }
+      if (action === 'selectVersion') {
+        let payload = payloadOf(ctx, userId, id)
+        if ((!payload || !(payload.messages ?? []).length) && kind === 'ds') {
+          try { payload = await hydrateDsPayload(ctx, userId, source, id, null) } catch { payload = null }
+        }
+        if (!payload || !(payload.messages ?? []).length) return failClient(req, res, 404, 'not_found', '会话正文不存在'), true
+        const targetIndex = body.messageId
+          ? payload.messages.findIndex((message) => String(message?.id || '') === String(body.messageId))
+          : payload.messages.map((message) => message?.role).lastIndexOf('assistant')
+        const target = payload.messages[targetIndex]
+        const versions = Array.isArray(target?.versions) ? target.versions : []
+        const version = versions.find((item) => String(item?.id || '') === String(body.versionId || ''))
+        if (!target || !version) return failClient(req, res, 400, 'invalid_request', '找不到这个回答版本'), true
+        payload.messages[targetIndex] = {
+          ...target,
+          content: String(version.content ?? ''),
+          blocks: Array.isArray(version.blocks) ? version.blocks : [],
+          thinking: String(version.thinking ?? ''),
+          activeVersionId: String(version.id),
+        }
+        ctx.store.upsertSessionFromServer(userId, id, payload, 'select-version')
+        if (kind === 'ds') ctx.store.setSessionSource(userId, id, source, { origin: 'select-version' })
+        else ctx.store.setSessionSource(userId, id, source, { origin: 'select-version' })
+        return ok(req, res, { ok: true, action, messageId: target.id || '', activeVersionId: version.id }), true
       }
       if (action === 'delete') {
         if (kind === 'ds') {

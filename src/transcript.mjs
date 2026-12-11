@@ -12,6 +12,7 @@
  * assistant 消息为 { role:'assistant', blocks:[{type:'text',text}], status:'done' }。
  */
 import { cleanSessionTitle } from './session-title.mjs'
+import { normalizeMessages } from './session-shape.mjs'
 
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,64}$/
 
@@ -198,6 +199,34 @@ export const titleFrom = (messages, fallback = '新会话') => {
   return text.length > 48 ? `${text.slice(0, 48)}…` : text
 }
 
+/** 流式 search 事件 → 服务端持久化的简化搜索块（客户端 normalizeHistoryBlocks 可直接还原） */
+export const searchHistoryBlocks = (searches) => {
+  const blocks = []
+  for (const item of Array.isArray(searches) ? searches : []) {
+    const results = (Array.isArray(item?.results) ? item.results : [])
+      .filter((result) => result && typeof result.url === 'string' && result.url)
+      .slice(0, 20)
+    if (!results.length) continue
+    const query = (Array.isArray(item.queries) ? item.queries : [item?.query])
+      .map((value) => (typeof value === 'string' ? value : value?.text ?? value?.query ?? ''))
+      .filter(Boolean)
+      .join(' ')
+    blocks.push({
+      type: item?.type === 'image_search' ? 'image_search' : 'search',
+      query,
+      results: results.map((result) => ({
+        title: String(result.title ?? '').slice(0, 160),
+        url: String(result.url).slice(0, 600),
+        snippet: String(result.snippet ?? '').slice(0, 240),
+        site_name: String(result.site_name ?? ''),
+        site_icon: String(result.site_icon ?? ''),
+        published_at: String(result.published_at ?? ''),
+      })),
+    })
+  }
+  return blocks
+}
+
 /**
  * 写入会话。baseRev 由服务端自己取当前值（抄写是权威路径，不走乐观锁），
  * 但若服务端记录的 updatedAt 比这次请求还新（说明客户端刚上传过），则跳过，避免覆盖。
@@ -206,7 +235,7 @@ export const titleFrom = (messages, fallback = '新会话') => {
  * 否则历史回复会被错标成用户发言。历史轮的思考过程在请求里通常不带，
  * 因此从已有的会话副本里按正文回填，保证只读一遍也能看到思考。
  */
-export const transcribe = (store, { userId, sessionId, messages, reply, thinking = '', title, startedAt, origin = '' }) => {
+export const transcribe = (store, { userId, sessionId, messages, reply, thinking = '', searches = [], title, startedAt, origin = '' }) => {
   const current = store.getSession(userId, sessionId)
   const now = Date.now()
   if (current && Number(current.updated_at) > now - 1000 && !current.deleted) {
@@ -243,9 +272,10 @@ export const transcribe = (store, { userId, sessionId, messages, reply, thinking
     })
     index += 1
   }
-  const pushAssistant = (text, thought) => {
+  const pushAssistant = (text, thought, tools = []) => {
     const blocks = []
     if (thought) blocks.push({ type: 'thinking', text: thought })
+    blocks.push(...tools)
     if (text) blocks.push({ type: 'text', text })
     history.push({
       id: `m_${shortId(`${sessionId}:${index}:a`)}`,
@@ -265,14 +295,15 @@ export const transcribe = (store, { userId, sessionId, messages, reply, thinking
     else pushUser(message.text, message.files)
   }
   // 本次新回答：思考优先用本次流里的，没有就沿用同名历史（通常是重试）
-  if (reply.trim() || thinking.trim()) pushAssistant(reply, thinking || priorThinking.get(reply) || '')
+  if (reply.trim() || thinking.trim()) pushAssistant(reply, thinking || priorThinking.get(reply) || '', searchHistoryBlocks(searches))
 
   const payload = {
     id: sessionId,
     title: cleanSessionTitle(title) || titleFrom(messages),
     createdAt: current ? Number(current.created_at ?? now) : now,
     updatedAt: now,
-    messages: history,
+    // 与读取接口保持同一套 id/parentId（m_1、m_2…），否则客户端拿着接口 id 调重新生成会对不上
+    messages: normalizeMessages(history),
   }
   return store.upsertSessionFromServer(userId, sessionId, payload, origin)
 }

@@ -494,6 +494,23 @@ data: {"code":"ds_rate_limited","message":"官方限流，请稍后再试","retr
 | `relay` | 中继会话库 | 服务端按 `sessionId` 取 relay 源历史拼上下文，**绝不混入 local/ds** |
 | `local` | 客户端当前会话 | 兼容旧行为；客户端自己决定上下文 |
 
+### 3.9.1 `POST /api/v1/client/sessions/:source/:id/regenerate`（重新生成回答）
+
+不新增用户消息，针对指定回答重新请求，并把旧回答保留为版本。
+
+请求：`{ "messageId": "可选，默认最后一条回答", "search": true, "thinking": true, "model": "可选" }`
+
+- `source=relay`：服务端用该会话当前分支提问重新请求 API/DSH 上游；不会追加重复用户消息。
+- `source=ds:<id>`：调用官方 `/api/v0/chat/regenerate`（`chat_message_id`/`parent_message_id`），官方历史保留旧分支；服务端把重生成前后的内容都放进 `message.versions`。
+- 响应为 SSE：`meta` / `delta` / `thinking` / `search` / `done`；`done` 额外带 `versionId` 与 `versions`（版本数）。
+- 会话详情里的 assistant message 可能带：
+  ```json
+  { "activeVersionId": "v_xxx", "versions": [{ "id": "v_old", "blocks": [], "thinking": "", "createdAt": 0 }] }
+  ```
+  客户端可把 `versions` 展开成同一提问下的兄弟消息（本地已有 `branches.ts` 模型），实现“重新生成前后内容切换”。
+- 切换版本后调用 `POST /client/sessions/:source/:id/actions { action:'selectVersion', messageId, versionId }` 持久化选中项；DS 继续对话时应把选中的消息 id 作为 `parentMessageId` 传回 `/chat`，服务端会映射成官方 `message_id`。
+- API 源的联网搜索：`search:true` 时服务端会向上游注入 `deepseek_read_url` + `deepseek_web_search` 工具（仅官方/DSH 上游）；第三方网关不保证支持。
+
 ### 3.10 `POST /api/v1/client/attachments`
 
 `multipart/form-data`：字段 `file`，可选 `name` / `mime` / `sourceHint`。
@@ -505,6 +522,67 @@ data: {"code":"ds_rate_limited","message":"官方限流，请稍后再试","retr
 
 - 返回的 `id` 可被 `/chat` 和迁移 `jobs` 引用；DS 源发送时由服务端再上传到官方（客户端无感）。
 - 超过 `limits.attachmentMaxBytes` 返回 413。
+
+### 3.10.1 `POST /api/v1/client/sessions/import`（客户端推送会话到服务器源）
+
+把本机聊天 / 本机 DS 账号的会话推送到服务器 API 源（`relay`）或服务器本地（`local`）。**附件必须先用 `POST /attachments` 上传**，这里只接受属于当前用户的 `file_…` id，不接受任意 URL/路径。
+
+请求：
+
+```json
+{
+  "source": "relay",
+  "onConflict": "skip",
+  "sessions": [
+    {
+      "id": "client_sess_12345",
+      "title": "导入测试会话",
+      "createdAt": 1796977000000,
+      "updatedAt": 1796977100000,
+      "pinned": false,
+      "messages": [
+        {
+          "id": "m_user_123456",
+          "role": "user",
+          "content": "请看我上传的图片",
+          "createdAt": 1796977000000,
+          "files": [{ "id": "file_ec8fc87bb792479e", "name": "测试图片.png" }]
+        },
+        {
+          "id": "m_asst_123456",
+          "role": "assistant",
+          "createdAt": 1796977100000,
+          "blocks": [
+            { "type": "thinking", "text": "收到图片" },
+            { "type": "text", "text": "图片已收到。" }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+- 单次最多 40 个会话；`source` 只支持 `relay` / `local`；`onConflict` 为 `skip`（默认）/`overwrite`/`new`。
+- 服务端按 `link_source=client-push + link_remote_id=<客户端会话 id>` 做幂等：
+  - `skip`：已推送过直接跳过；
+  - `overwrite`：更新同一条服务器会话；
+  - `new`：只在客户端 id 与服务器已有**无关联**会话冲突时生成新 id；已推送过的仍跳过，避免重试产生重复。
+- 附件只保留服务器元数据（`id/name/mime/size/kind`），未上传/已删除的附件会计入 `missingFiles`，会话本身仍导入。
+- 响应：
+
+```json
+{
+  "source": "relay",
+  "onConflict": "skip",
+  "created": 1, "updated": 0, "skipped": 0, "failed": 0,
+  "results": [
+    { "clientId": "client_sess_12345", "id": "client_sess_12345", "status": "created", "error": "", "missingFiles": 0 }
+  ]
+}
+```
+
+客户端流程：逐条/分批上传附件 → 用返回的 `file_…` 替换 `files[].id` → 分批 POST 本接口 → 刷新 `source=relay` 列表。本地 DS 账号的官方附件如果本机没有字节，需先通过 DS 账号下载后作为普通文件上传；否则只能传正文。
 
 ### 3.11 `POST /api/v1/client/jobs`（统一任务创建）
 
